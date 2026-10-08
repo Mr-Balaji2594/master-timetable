@@ -18,7 +18,7 @@ const defaultTemplates = {
 
 const examples = {
     departments: 'CSE, CSE, 01, 20',
-    employees: 'EMP001, John Doe, CSE, Assistant Professor, permanent, staff, john@college.edu, 9876543210, password123, 1',
+    employees: 'EMP001, John Doe, CSE, Assistant Professor, permanent, staff, john@college.edu, 9876543210, ChangeMe#2026, 1',
     classes: 'CSE-A, CSE, UG, 2022-2025, III, Main, Ground',
     subjects: 'Data Structures, CS201, CSE, 4, 4, III, V, annual, 0',
     timetable: 'CSE-A, CS201, EMP001, Monday, 1, V, A-101',

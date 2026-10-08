@@ -48,7 +48,7 @@ class SubjectController extends Controller
     public function store()
     {
         if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
@@ -77,7 +77,7 @@ class SubjectController extends Controller
     public function update(Subject $subject)
     {
         if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $user = Auth::user();
@@ -111,7 +111,7 @@ class SubjectController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $subject->delete();

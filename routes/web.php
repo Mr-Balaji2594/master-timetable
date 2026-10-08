@@ -62,14 +62,18 @@ Route::middleware('auth')->group(function () {
     Route::post('leave/bulk-approve-principal', [LeaveController::class, 'bulkApprovePrincipal'])->name('leave.bulk-approve-principal')->middleware('role:principal,admin');
     Route::post('leave/bulk-reject', [LeaveController::class, 'bulkReject'])->name('leave.bulk-reject')->middleware('role:hod,principal,admin');
 
-    Route::resource('substitution', SubstitutionController::class)->except(['show', 'edit', 'create'])->middleware('role:any');
+    Route::resource('substitution', SubstitutionController::class)
+        ->except(['show', 'edit', 'create', 'update', 'destroy'])
+        ->middleware('role:any');
+    Route::put('substitution/{substitution}', [SubstitutionController::class, 'update'])->name('substitution.update')->middleware('role:management');
+    Route::delete('substitution/{substitution}', [SubstitutionController::class, 'destroy'])->name('substitution.destroy')->middleware('role:management');
     Route::post('substitution/{substitution}/complete', [SubstitutionController::class, 'complete'])->name('substitution.complete')->middleware('role:any');
     Route::post('substitution/{substitution}/cancel', [SubstitutionController::class, 'cancel'])->name('substitution.cancel')->middleware('role:any');
 
     Route::get('compensations', [CompensationController::class, 'index'])->name('compensations.index')->middleware('role:any');
-    Route::post('compensations', [CompensationController::class, 'store'])->name('compensations.store')->middleware('role:any');
+    Route::post('compensations', [CompensationController::class, 'store'])->name('compensations.store')->middleware('role:management');
     Route::post('compensations/{compensation}/complete', [CompensationController::class, 'complete'])->name('compensations.complete')->middleware('role:any');
-    Route::post('compensations/{compensation}/approve', [CompensationController::class, 'approve'])->name('compensations.approve')->middleware('role:any');
+    Route::post('compensations/{compensation}/approve', [CompensationController::class, 'approve'])->name('compensations.approve')->middleware('role:management');
     Route::post('compensations/{compensation}/cancel', [CompensationController::class, 'cancel'])->name('compensations.cancel')->middleware('role:any');
 
     Route::get('workload', [WorkloadController::class, 'index'])->name('workload.index')->middleware('role:admin,principal,hod');
@@ -111,14 +115,25 @@ Route::middleware('auth')->group(function () {
 
     Route::get('change-password', [PasswordController::class, 'index'])->name('change-password.index')->middleware('role:any');
     Route::post('change-password', [PasswordController::class, 'update'])->name('change-password.update')->middleware('role:any');
+
+    // Resource Booking - Staff/HOD can submit requests
+    Route::get('resource-booking', [App\Http\Controllers\ResourceController::class, 'index'])->name('resource-booking.index')->middleware('role:staff,hod,admin,principal');
+    Route::post('resource-booking', [App\Http\Controllers\BookingRequestController::class, 'store'])->name('resource-booking.store')->middleware('role:staff,hod,admin,principal');
+
+    // Resource Booking - Admin/Principal can manage all requests
+    Route::get('resource-booking/admin', [App\Http\Controllers\BookingRequestController::class, 'adminIndex'])->name('resource-booking.admin')->middleware('role:admin,principal');
+    Route::get('resource-booking/{bookingRequest}', [App\Http\Controllers\BookingRequestController::class, 'show'])->name('resource-booking.show')->middleware('role:staff,hod,admin,principal');
+    Route::post('resource-booking/{bookingRequest}/approve', [App\Http\Controllers\BookingRequestController::class, 'approve'])->name('resource-booking.approve')->middleware('role:admin,principal');
+    Route::post('resource-booking/{bookingRequest}/reject', [App\Http\Controllers\BookingRequestController::class, 'reject'])->name('resource-booking.reject')->middleware('role:admin,principal');
+    Route::post('resource-booking/{bookingRequest}/cancel', [App\Http\Controllers\BookingRequestController::class, 'cancel'])->name('resource-booking.cancel')->middleware('role:staff,hod,admin,principal');
+
+    // Resource Management - Admin only
+    Route::get('resources/manage', [App\Http\Controllers\ResourceController::class, 'manage'])->name('resources.manage')->middleware('role:admin');
+    Route::post('resources', [App\Http\Controllers\ResourceController::class, 'store'])->name('resources.store')->middleware('role:admin');
+    Route::put('resources/{resource}', [App\Http\Controllers\ResourceController::class, 'update'])->name('resources.update')->middleware('role:admin');
+    Route::delete('resources/{resource}', [App\Http\Controllers\ResourceController::class, 'destroy'])->name('resources.destroy')->middleware('role:admin');
 });
 
 Route::get('/up', function () {
     return response()->json(['status' => 'ok']);
 });
-
-Route::get('_dev-login/{id}', function ($id) {
-    \Illuminate\Support\Facades\Auth::loginUsingId((int) $id);
-    request()->session()->regenerate();
-    return redirect('/lesson-plans');
-})->middleware('web');

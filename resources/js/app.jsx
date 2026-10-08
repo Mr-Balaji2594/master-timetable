@@ -4,7 +4,7 @@ import TopLoader from './Components/TopLoader'
 
 createInertiaApp({
     resolve: (name) => {
-        const pages = import.meta.glob('./Pages/**/*.jsx')
+        const pages = import.meta.glob('./Pages/**/*.{jsx,tsx}')
         const page = pages[`./Pages/${name}.jsx`]
         if (!page) {
             throw new Error(`Page not found: ${name}`)

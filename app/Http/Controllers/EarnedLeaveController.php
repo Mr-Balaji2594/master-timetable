@@ -19,26 +19,32 @@ class EarnedLeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
-        $employees = Employee::whereIn('role', ['staff', 'hod'])
+        $employees = Employee::with('department')
+            ->whereIn('role', ['staff', 'hod'])
             ->where('is_active', true)
             ->orderBy('name')
-            ->get()
-            ->map(fn($e) => array_merge(
-                [
-                    'id' => $e->id,
-                    'emp_id' => $e->emp_id,
-                    'name' => $e->name,
-                    'department_id' => $e->department_id,
-                    'dept_name' => $e->department?->name,
-                    'earned_leave_limit' => $e->earned_leave_limit,
-                    'earned_leave_availed' => $e->earned_leave_availed,
-                    'available' => max(0, $e->earned_leave_limit - $e->earned_leave_availed),
-                ],
-                $this->processEmployee($e, false)
-            ));
+            ->get();
+
+        $employeeIds = $employees->pluck('id')->all();
+        $punchByEmployee = $this->loadPunchDatesByEmployee($employeeIds);
+        $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($employeeIds);
+
+        $employees = $employees->map(fn($e) => array_merge(
+            [
+                'id' => $e->id,
+                'emp_id' => $e->emp_id,
+                'name' => $e->name,
+                'department_id' => $e->department_id,
+                'dept_name' => $e->department?->name,
+                'earned_leave_limit' => $e->earned_leave_limit,
+                'earned_leave_availed' => $e->earned_leave_availed,
+                'available' => max(0, $e->earned_leave_limit - $e->earned_leave_availed),
+            ],
+            $this->walkStreaks($punchByEmployee[$e->id] ?? [], $leaveSetByEmployee[$e->id] ?? [])
+        ));
 
         $recentCredits = EarnedLeaveCredit::with('employee')
             ->orderByDesc('credit_date')
@@ -62,11 +68,11 @@ class EarnedLeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
-            'file' => 'required|file|mimes:csv,tsv,txt',
+            'file' => 'required|file|mimes:csv,tsv,txt|max:5120',
         ]);
 
         $file = request()->file('file');
@@ -92,72 +98,111 @@ class EarnedLeaveController extends Controller
 
         $imported = 0;
         $updated = 0;
+        $creditsAdded = 0;
         $errors = [];
         $affectedEmployeeIds = [];
 
-        DB::beginTransaction();
-        try {
-            $line = 1;
-            while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
-                $line++;
-                $row = array_map(fn($v) => trim((string) $v), $row);
+        DB::disableQueryLog();
 
-                try {
-                    $empId = $row[$map['emp_id']] ?? '';
-                    $dateRaw = $row[$map['date']] ?? '';
+        $pendingRows = [];
+        $line = 1;
+        while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
+            $line++;
+            $row = array_map(fn($v) => trim((string) $v), $row);
 
-                    $employee = Employee::where('emp_id', $empId)->first();
+            try {
+                $empId = $row[$map['emp_id']] ?? '';
+                $dateRaw = $row[$map['date']] ?? '';
+
+                $date = $this->parseDate($dateRaw);
+                if (!$date) {
+                    throw new \Exception("Invalid date '{$dateRaw}'");
+                }
+
+                $checkIn = isset($map['check_in']) ? ($row[$map['check_in']] ?? null) : null;
+                $checkOut = isset($map['check_out']) ? ($row[$map['check_out']] ?? null) : null;
+
+                $pendingRows[] = [
+                    'employee_id' => $empId,
+                    'attendance_date' => $date,
+                    'check_in' => $checkIn ?: null,
+                    'check_out' => $checkOut ?: null,
+                ];
+            } catch (\Exception $e) {
+                $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
+            }
+        }
+        fclose($handle);
+
+        if (!empty($pendingRows)) {
+            $empIdValues = array_values(array_unique(array_column($pendingRows, 'employee_id')));
+            $employeeMap = Employee::whereIn('emp_id', $empIdValues)->get()->keyBy('emp_id');
+            $numericIds = $employeeMap->pluck('id')->all();
+
+            $dateValues = array_values(array_unique(array_column($pendingRows, 'attendance_date')));
+            $existingKeys = BiometricAttendance::whereIn('attendance_date', $dateValues)
+                ->whereIn('employee_id', $numericIds)
+                ->get(['id', 'employee_id', 'attendance_date'])
+                ->map(fn($r) => $r->employee_id . '|' . $r->attendance_date)
+                ->flip();
+
+            $rows = [];
+            $seenKeys = [];
+
+            DB::beginTransaction();
+            try {
+                foreach ($pendingRows as $pending) {
+                    $employee = $employeeMap[$pending['employee_id']] ?? null;
                     if (!$employee) {
-                        throw new \Exception("Employee '{$empId}' not found");
+                        $errors[] = "Employee '{$pending['employee_id']}' not found";
+                        continue;
                     }
 
-                    $date = $this->parseDate($dateRaw);
-                    if (!$date) {
-                        throw new \Exception("Invalid date '{$dateRaw}'");
-                    }
+                    $pending['employee_id'] = $employee->id;
+                    $key = $employee->id . '|' . $pending['attendance_date'];
 
-                    $checkIn = isset($map['check_in']) ? ($row[$map['check_in']] ?? null) : null;
-                    $checkOut = isset($map['check_out']) ? ($row[$map['check_out']] ?? null) : null;
-
-                    $existing = BiometricAttendance::where('employee_id', $employee->id)
-                        ->where('attendance_date', $date)
-                        ->first();
-
-                    $data = [
-                        'employee_id' => $employee->id,
-                        'attendance_date' => $date,
-                        'check_in' => $checkIn ?: null,
-                        'check_out' => $checkOut ?: null,
-                    ];
-
-                    if ($existing) {
-                        $existing->update($data);
+                    if (isset($existingKeys[$key]) || isset($seenKeys[$key])) {
                         $updated++;
                     } else {
-                        BiometricAttendance::create($data);
                         $imported++;
+                        $seenKeys[$key] = true;
                     }
 
                     $affectedEmployeeIds[] = $employee->id;
-                } catch (\Exception $e) {
-                    $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
+                    $rows[] = $pending;
                 }
-            }
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            fclose($handle);
-            throw $e;
-        }
 
-        fclose($handle);
+                foreach (array_chunk($rows, 500) as $chunk) {
+                    BiometricAttendance::upsert(
+                        $chunk,
+                        ['employee_id', 'attendance_date'],
+                        ['check_in', 'check_out']
+                    );
+                }
 
-        $creditsAdded = 0;
-        if (count($affectedEmployeeIds) > 0) {
-            $employees = Employee::whereIn('id', array_unique($affectedEmployeeIds))->get();
-            foreach ($employees as $employee) {
-                $creditsAdded += $this->processEmployee($employee, true)['credits_added'];
+                $affectedIds = array_values(array_unique($affectedEmployeeIds));
+                if (count($affectedIds) > 0) {
+                    $punchByEmployee = $this->loadPunchDatesByEmployee($affectedIds);
+                    $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($affectedIds);
+                    foreach (Employee::whereIn('id', $affectedIds)->get() as $employee) {
+                        $creditsAdded += $this->walkStreaks(
+                            $punchByEmployee[$employee->id] ?? [],
+                            $leaveSetByEmployee[$employee->id] ?? [],
+                            $employee,
+                            true
+                        )['credits_added'];
+                    }
+                }
+
+                DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                DB::enableQueryLog();
+                throw $e;
             }
+            DB::enableQueryLog();
+        } else {
+            DB::enableQueryLog();
         }
 
         audit_log('biometric_import', "Imported {$imported} new, updated {$updated} biometric records, {$creditsAdded} EL credited");
@@ -177,13 +222,22 @@ class EarnedLeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $employees = Employee::whereIn('role', ['staff', 'hod'])->where('is_active', true)->get();
+
+        $punchByEmployee = $this->loadPunchDatesByEmployee($employees->pluck('id')->all());
+        $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($employees->pluck('id')->all());
+
         $creditsAdded = 0;
         foreach ($employees as $employee) {
-            $creditsAdded += $this->processEmployee($employee, true)['credits_added'];
+            $creditsAdded += $this->walkStreaks(
+                $punchByEmployee[$employee->id] ?? [],
+                $leaveSetByEmployee[$employee->id] ?? [],
+                $employee,
+                true
+            )['credits_added'];
         }
 
         audit_log('el_recalculate', "Recalculated earned leave, {$creditsAdded} EL credited");
@@ -197,6 +251,59 @@ class EarnedLeaveController extends Controller
     }
 
     /**
+     * Load every attendance date for the given employees in a single query.
+     *
+     * @return array<int, list<string>> employee id => sorted list of 'Y-m-d' dates
+     */
+    private function loadPunchDatesByEmployee(array $employeeIds): array
+    {
+        if (empty($employeeIds)) {
+            return [];
+        }
+
+        return BiometricAttendance::whereIn('employee_id', $employeeIds)
+            ->orderBy('attendance_date')
+            ->get(['employee_id', 'attendance_date'])
+            ->groupBy('employee_id')
+            ->map(fn($group) => $group
+                ->pluck('attendance_date')
+                ->map(fn($d) => Carbon::parse($d)->toDateString())
+                ->values()
+                ->all())
+            ->all();
+    }
+
+    /**
+     * Load every approved CL/ML leave date for the given employees in a single query.
+     *
+     * @return array<int, array<string, true>> employee id => set of 'Y-m-d' leave dates
+     */
+    private function loadLeaveDaysByEmployee(array $employeeIds): array
+    {
+        if (empty($employeeIds)) {
+            return [];
+        }
+
+        $result = [];
+        LeaveRequest::whereIn('employee_id', $employeeIds)
+            ->where('status', 'approved')
+            ->whereIn('nature', ['casual', 'medical'])
+            ->get(['employee_id', 'leave_date', 'due_date'])
+            ->each(function ($leave) use (&$result) {
+                $start = Carbon::parse($leave->leave_date);
+                $end = Carbon::parse($leave->due_date ?? $leave->leave_date);
+                $days = [];
+                while ($start->lte($end)) {
+                    $days[$start->toDateString()] = true;
+                    $start->addDay();
+                }
+                $result[$leave->employee_id] = ($result[$leave->employee_id] ?? []) + $days;
+            });
+
+        return $result;
+    }
+
+    /**
      * Walk the attendance calendar for an employee and optionally credit EL.
      *
      * - Sundays are skipped (non-working day, neither counted nor breaking the streak).
@@ -204,44 +311,26 @@ class EarnedLeaveController extends Controller
      * - A Mon-Sat day with no biometric punch and no approved CL/ML resets the streak.
      * - Every $threshold consecutive working days credits 1 EL.
      *
+     * @param list<string> $punchDates sorted 'Y-m-d' attendance dates
+     * @param array<string, true> $leaveDaySet 'Y-m-d' leave dates resetting the streak
+     *
      * @return array{attendance_days: int, current_streak: int, credits_added: int}
      */
-    private function processEmployee(Employee $employee, bool $doCredit): array
+    private function walkStreaks(array $punchDates, array $leaveDaySet, ?Employee $employee = null, bool $doCredit = false): array
     {
-        $punchDays = BiometricAttendance::where('employee_id', $employee->id)
-            ->pluck('attendance_date')
-            ->map(fn($d) => Carbon::parse($d)->toDateString())
-            ->toArray();
-        sort($punchDays);
-
-        if (empty($punchDays)) {
+        if (empty($punchDates)) {
             return ['attendance_days' => 0, 'current_streak' => 0, 'credits_added' => 0];
         }
 
-        $leaveDates = LeaveRequest::where('employee_id', $employee->id)
-            ->where('status', 'approved')
-            ->whereIn('nature', ['casual', 'medical'])
-            ->get()
-            ->flatMap(function ($l) {
-                $start = Carbon::parse($l->leave_date);
-                $end = Carbon::parse($l->due_date);
-                $dates = [];
-                while ($start->lte($end)) {
-                    $dates[] = $start->toDateString();
-                    $start->addDay();
-                }
-                return $dates;
-            })
-            ->flip();
-
-        $punchSet = array_flip($punchDays);
-
-        $walk = Carbon::parse($punchDays[0]);
-        $end = Carbon::parse($punchDays[count($punchDays) - 1]);
+        sort($punchDates);
+        $punchSet = array_flip($punchDates);
 
         $streak = 0;
         $currentStreak = 0;
         $creditsAdded = 0;
+
+        $walk = Carbon::parse($punchDates[0]);
+        $end = Carbon::parse($punchDates[count($punchDates) - 1]);
 
         while ($walk->lte($end)) {
             if ($walk->dayOfWeek === Carbon::SUNDAY) {
@@ -251,11 +340,11 @@ class EarnedLeaveController extends Controller
 
             $date = $walk->toDateString();
 
-            if (isset($leaveDates[$date])) {
+            if (isset($leaveDaySet[$date])) {
                 $streak = 0;
             } elseif (isset($punchSet[$date])) {
                 $streak++;
-                if ($doCredit && $streak >= self::EL_THRESHOLD) {
+                if ($doCredit && $employee !== null && $streak >= self::EL_THRESHOLD) {
                     $already = EarnedLeaveCredit::where('employee_id', $employee->id)
                         ->where('credit_date', $date)
                         ->exists();
@@ -279,7 +368,7 @@ class EarnedLeaveController extends Controller
         }
 
         return [
-            'attendance_days' => count($punchDays),
+            'attendance_days' => count($punchDates),
             'current_streak' => $currentStreak,
             'credits_added' => $creditsAdded,
         ];

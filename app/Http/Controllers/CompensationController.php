@@ -12,6 +12,40 @@ use Inertia\Inertia;
 
 class CompensationController extends Controller
 {
+    private function isManager(): bool
+    {
+        $user = Auth::user();
+
+        return $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+    }
+
+    /**
+     * Management / HOD scope for a record, with HODs limited to their department.
+     */
+    private function inScope(Compensation $compensation): bool
+    {
+        $user = Auth::user();
+
+        if ($this->isManager()) {
+            return true;
+        }
+
+        if ($user->isHOD()) {
+            $departmentId = (int) $user->department_id;
+
+            return (int) $compensation->originalEmployee?->department_id === $departmentId
+                || (int) $compensation->substituteEmployee?->department_id === $departmentId;
+        }
+
+        return false;
+    }
+
+    private function ensureInScope(Compensation $compensation): void
+    {
+        if (! $this->inScope($compensation)) {
+            abort(403, 'You are not allowed to modify this compensation record.');
+        }
+    }
     public function index()
     {
         $user = Auth::user();
@@ -24,6 +58,7 @@ class CompensationController extends Controller
                   ->orWhere('original_employee_id', $user->id);
             }))
             ->orderByDesc('leave_date')
+            ->limit(500)
             ->get()
             ->map(fn($c) => [
                 'id' => $c->id,
@@ -59,6 +94,8 @@ class CompensationController extends Controller
 
     public function store()
     {
+        $user = Auth::user();
+
         $data = request()->validate([
             'substitution_id' => 'required|integer|exists:substitution_duties,id',
             'original_employee_id' => 'required|integer|exists:employees,id',
@@ -69,6 +106,20 @@ class CompensationController extends Controller
             'period_no' => 'required|integer|min:1',
             'leave_date' => 'required|date',
         ]);
+
+        $original = Employee::find($data['original_employee_id']);
+
+        if ($original === null) {
+            abort(422, 'Unknown employee selected.');
+        }
+
+        if (! $this->isManager() && ! $user->isHOD()) {
+            abort(403, 'You are not allowed to allocate compensation.');
+        }
+
+        if ($user->isHOD() && (int) $original->department_id !== (int) $user->department_id) {
+            abort(403, 'You can only allocate compensation within your department.');
+        }
 
         $substitutionId = $data['substitution_id'];
         unset($data['substitution_id']);
@@ -83,6 +134,12 @@ class CompensationController extends Controller
 
     public function complete(Compensation $compensation)
     {
+        $user = Auth::user();
+
+        if ((int) $compensation->substitute_employee_id !== (int) $user->id) {
+            $this->ensureInScope($compensation);
+        }
+
         if ($compensation->status !== 'pending') {
             return redirect()->back()->with('error', 'Compensation is already ' . $compensation->status);
         }
@@ -95,6 +152,16 @@ class CompensationController extends Controller
 
     public function approve(Compensation $compensation)
     {
+        $user = Auth::user();
+
+        $this->ensureInScope($compensation);
+
+        // No self-approval: the approver must not be a party to the record.
+        if ((int) $compensation->original_employee_id === (int) $user->id
+            || (int) $compensation->substitute_employee_id === (int) $user->id) {
+            abort(403, 'You cannot approve a compensation record you are part of.');
+        }
+
         if ($compensation->status !== 'completed') {
             return redirect()->back()->with('error', 'Compensation must be completed before final approval');
         }
@@ -107,6 +174,15 @@ class CompensationController extends Controller
 
     public function cancel(Compensation $compensation)
     {
+        $user = Auth::user();
+
+        $isOriginator = (int) $compensation->original_employee_id === (int) $user->id;
+        $isSubstitute = (int) $compensation->substitute_employee_id === (int) $user->id;
+
+        if (! $isOriginator && ! $isSubstitute && ! $this->inScope($compensation)) {
+            abort(403, 'You are not allowed to cancel this compensation record.');
+        }
+
         if (in_array($compensation->status, ['completed', 'approved', 'cancelled'])) {
             return redirect()->back()->with('error', 'Compensation cannot be cancelled at current status');
         }

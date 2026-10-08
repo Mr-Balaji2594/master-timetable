@@ -12,6 +12,53 @@ use Inertia\Inertia;
 
 class SubstitutionController extends Controller
 {
+    private function isManager(): bool
+    {
+        $user = Auth::user();
+
+        return $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+    }
+
+    private function involved(SubstitutionDuty $substitution): bool
+    {
+        $id = Auth::id();
+
+        return (int) $substitution->original_employee_id === (int) $id
+            || (int) $substitution->substitute_employee_id === (int) $id;
+    }
+
+    /**
+     * HODs are limited to records inside their own department.
+     */
+    private function inScope(SubstitutionDuty $substitution): bool
+    {
+        $user = Auth::user();
+
+        if ($this->isManager()) {
+            return true;
+        }
+
+        if ($user->isHOD()) {
+            $departmentId = $user->department_id;
+
+            return (int) $substitution->originalEmployee?->department_id === (int) $departmentId
+                || (int) $substitution->substituteEmployee?->department_id === (int) $departmentId;
+        }
+
+        return false;
+    }
+
+    private function canManage(SubstitutionDuty $substitution): bool
+    {
+        return $this->inScope($substitution);
+    }
+
+    private function ensureCanManage(SubstitutionDuty $substitution): void
+    {
+        if (! $this->canManage($substitution)) {
+            abort(403, 'You are not allowed to modify this substitution.');
+        }
+    }
     public function index()
     {
         $user = Auth::user();
@@ -24,6 +71,7 @@ class SubstitutionController extends Controller
             ->when($user->isStaff(), fn($q) => $q->where('substitute_employee_id', $user->id)->orWhere('original_employee_id', $user->id))
             ->when(!$user->isAdmin(), fn($q) => $q->where('compensated', false))
             ->orderByDesc('leave_date')
+            ->limit(500)
             ->get()
             ->map(fn($s) => [
                 'id' => $s->id,
@@ -45,16 +93,20 @@ class SubstitutionController extends Controller
 
         $classes = SchoolClass::with('department')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
         $subjects = Subject::orderBy('name')->get(['id', 'name']);
-        $employees = Employee::where('is_active', true)
-            ->whereIn('role', ['hod', 'staff'])
-            ->when($user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
-            ->orderBy('name')
-            ->get(['id', 'name']);
 
+        // Load all staff/HOD employees in one query; derive the dept-scoped list in PHP.
         $allEmployees = Employee::where('is_active', true)
             ->whereIn('role', ['hod', 'staff'])
             ->orderBy('name')
-            ->get(['id', 'name']);
+            ->get(['id', 'name', 'department_id']);
+
+        $employees = $user->isHOD()
+            ? $allEmployees->where('department_id', $user->department_id)->values()
+            : $allEmployees;
+
+        // Strip department_id from the final payload (not needed by the frontend).
+        $allEmployees = $allEmployees->map(fn($e) => ['id' => $e->id, 'name' => $e->name])->values();
+        $employees = $employees->map(fn($e) => ['id' => $e->id, 'name' => $e->name])->values();
 
         return Inertia::render('Substitution/Index', [
             'substitutions' => $substitutions,
@@ -67,6 +119,8 @@ class SubstitutionController extends Controller
 
     public function store()
     {
+        $user = Auth::user();
+
         $data = request()->validate([
             'original_employee_id' => 'required|integer|exists:employees,id',
             'substitute_employee_id' => 'required|integer|exists:employees,id|different:original_employee_id',
@@ -78,6 +132,28 @@ class SubstitutionController extends Controller
             'compensation_hours' => 'nullable|numeric|min:0',
         ]);
 
+        $original = Employee::find($data['original_employee_id']);
+        $substitute = Employee::find($data['substitute_employee_id']);
+
+        if ($original === null || $substitute === null) {
+            abort(422, 'Unknown employee selected.');
+        }
+
+        if (! $this->isManager()) {
+            if ($user->isHOD()) {
+                // HODs may cover their own duty or anyone inside their department.
+                $isSelf = (int) $original->id === (int) $user->id;
+                $isOwnDepartment = (int) $original->department_id === (int) $user->department_id;
+
+                if (! $isSelf && ! $isOwnDepartment) {
+                    abort(403, 'You can only create substitutions within your department.');
+                }
+            } elseif ((int) $original->id !== (int) $user->id) {
+                // Staff may only raise a substitution covering their own duty.
+                abort(403, 'You can only create a substitution for yourself.');
+            }
+        }
+
         $data['status'] = 'pending';
 
         SubstitutionDuty::create($data);
@@ -88,6 +164,8 @@ class SubstitutionController extends Controller
 
     public function update(SubstitutionDuty $substitution)
     {
+        $this->ensureCanManage($substitution);
+
         $data = request()->validate([
             'status' => 'required|string|in:pending,completed,cancelled',
             'compensation_hours' => 'nullable|numeric|min:0',
@@ -101,6 +179,13 @@ class SubstitutionController extends Controller
 
     public function complete(SubstitutionDuty $substitution)
     {
+        $user = Auth::user();
+
+        // Only the substitute (or a manager/HOD in scope) may mark it done.
+        if ((int) $substitution->substitute_employee_id !== (int) $user->id) {
+            $this->ensureCanManage($substitution);
+        }
+
         if ($substitution->status !== 'pending') {
             return redirect()->back()->with('error', 'Substitution is already ' . $substitution->status);
         }
@@ -127,6 +212,15 @@ class SubstitutionController extends Controller
 
     public function cancel(SubstitutionDuty $substitution)
     {
+        $user = Auth::user();
+
+        $isOriginator = (int) $substitution->original_employee_id === (int) $user->id;
+        $isSubstitute = (int) $substitution->substitute_employee_id === (int) $user->id;
+
+        if (! $isOriginator && ! $isSubstitute && ! $this->canManage($substitution)) {
+            abort(403, 'You are not allowed to cancel this substitution.');
+        }
+
         if (in_array($substitution->status, ['completed', 'cancelled'])) {
             return redirect()->back()->with('error', 'Substitution is already ' . $substitution->status);
         }
@@ -139,9 +233,8 @@ class SubstitutionController extends Controller
 
     public function destroy(SubstitutionDuty $substitution)
     {
-        $user = Auth::user();
-        if (!$user->isAdmin() && !$user->isHOD() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $this->canManage($substitution)) {
+            abort(403, 'Unauthorized');
         }
 
         $substitution->delete();

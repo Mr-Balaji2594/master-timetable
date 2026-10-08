@@ -24,7 +24,7 @@ class HandleInertiaRequests extends Middleware
             ...parent::share($request),
             'auth' => [
                 'user' => $request->user()
-                    ? $request->user()->only(['id', 'emp_id', 'name', 'role', 'dept_id', 'dept_name', 'is_active', 'must_change_password'])
+                    ? $request->user()->only(['id', 'emp_id', 'name', 'role', 'is_active', 'must_change_password'])
                     : null,
             ],
             'flash' => [

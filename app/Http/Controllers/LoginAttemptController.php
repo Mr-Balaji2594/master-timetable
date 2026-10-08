@@ -17,23 +17,30 @@ class LoginAttemptController extends Controller
     public function index()
     {
         if (!$this->canManage()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
-        $search = request('emp_id');
+        $search = scalar_input('emp_id');
         $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
 
         $attempts = LoginAttempt::where('success', false)
             ->where('attempted_at', '>=', now()->subHours(24))
-            ->when($search, fn($q, $v) => $q->where('emp_id', 'like', "%{$v}%"))
+            ->when($search, fn($q, $v) => $q->where('emp_id', 'like', '%' . like_escape($v) . '%'))
             ->get()
-            ->groupBy('emp_id')
-            ->map(function ($rows) use ($cutoff) {
+            ->groupBy('emp_id');
+
+        $employeeNames = $attempts->isEmpty()
+            ? collect()
+            : Employee::whereIn('emp_id', $attempts->keys()->all())
+                ->pluck('name', 'emp_id');
+
+        $attempts = $attempts
+            ->map(function ($rows) use ($cutoff, $employeeNames) {
                 $recent = $rows->filter(fn($r) => $r->attempted_at > $cutoff);
 
                 return [
                     'emp_id' => $rows->first()->emp_id,
-                    'employee_name' => Employee::where('emp_id', $rows->first()->emp_id)->value('name') ?? '—',
+                    'employee_name' => $employeeNames[$rows->first()->emp_id] ?? '—',
                     'recent_failures' => $recent->count(),
                     'total_failures' => $rows->count(),
                     'locked' => $recent->count() >= MAX_FAILED_ATTEMPTS,
@@ -56,7 +63,7 @@ class LoginAttemptController extends Controller
     public function reset(string $empId)
     {
         if (!$this->canManage()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         LoginAttempt::where('emp_id', $empId)->where('success', false)->delete();
@@ -68,7 +75,7 @@ class LoginAttemptController extends Controller
     public function resetAll()
     {
         if (!$this->canManage()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         LoginAttempt::where('success', false)->delete();

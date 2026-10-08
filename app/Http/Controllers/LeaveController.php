@@ -37,6 +37,7 @@ class LeaveController extends Controller
                     ->orWhere('status', 'pending_principal');
             }))
             ->orderByDesc('leave_date')
+            ->limit(500)
             ->get()
             ->map(fn($l) => [
                 'id' => $l->id,
@@ -149,7 +150,7 @@ class LeaveController extends Controller
             'due_date' => 'nullable|date|after_or_equal:leave_date',
             'start_time' => 'nullable|date_format:H:i',
             'due_time' => 'nullable|date_format:H:i',
-            'nature' => 'required|string|max:100',
+            'nature' => 'required|string|in:casual,medical,onduty,early_permission,late_permission,deputation,earned',
             'days' => 'required|numeric|min:0|max:30',
             'reason' => 'required|string',
         ]);
@@ -191,7 +192,15 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ((int) $leave->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot approve your own leave request');
+        }
+
+        if ($user->isHOD() && (int) $leave->employee?->department_id !== (int) $user->department_id) {
+            return redirect()->back()->with('error', 'You can only approve leave requests from your department');
         }
 
         $status = $leave->status ?: 'pending_hod';
@@ -215,7 +224,11 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ((int) $leave->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot approve your own leave request');
         }
 
         $status = $leave->status ?: 'pending_hod';
@@ -245,7 +258,15 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ((int) $leave->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot reject your own leave request');
+        }
+
+        if ($user->isHOD() && (int) $leave->employee?->department_id !== (int) $user->department_id) {
+            return redirect()->back()->with('error', 'You can only reject leave requests from your department');
         }
 
         $status = $leave->status ?: 'pending_hod';
@@ -265,6 +286,9 @@ class LeaveController extends Controller
         $user = Auth::user();
         $query = LeaveRequest::whereIn('id', $ids);
 
+        // Nobody gets to approve or reject a request they raised themselves.
+        $query->where('employee_id', '!=', $user->id);
+
         if (!$user->isAdmin() && !$user->isPrincipal()) {
             $query->whereHas('employee', fn($q) => $q->where('department_id', $user->department_id));
         }
@@ -276,62 +300,84 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
-        $leaves = $this->eligibleBulkQuery($ids)
-            ->where(fn($q) => $q->whereNull('status')->orWhere('status', 'pending_hod'))
-            ->get();
+        $query = $this->eligibleBulkQuery($ids)
+            ->where(fn($q) => $q->whereNull('status')->orWhere('status', 'pending_hod'));
 
-        if ($leaves->isEmpty()) {
+        $count = (clone $query)->count();
+
+        if ($count === 0) {
             return redirect()->back()->with('error', 'No pending requests found to forward');
         }
 
         $now = now();
-        foreach ($leaves as $leave) {
-            $leave->update([
-                'status' => 'pending_principal',
-                'hod_approved_by' => $user->id,
-                'hod_approved_at' => $now,
-            ]);
-        }
+        $query->update([
+            'status' => 'pending_principal',
+            'hod_approved_by' => $user->id,
+            'hod_approved_at' => $now,
+        ]);
 
-        audit_log('leave_bulk_hod_approve', "Bulk forwarded {$leaves->count()} leave requests to principal");
+        audit_log('leave_bulk_hod_approve', "Bulk forwarded {$count} leave requests to principal");
 
-        return redirect()->back()->with('success', "Forwarded {$leaves->count()} leave request(s) to Principal");
+        return redirect()->back()->with('success', "Forwarded {$count} leave request(s) to Principal");
     }
 
     public function bulkApprovePrincipal()
     {
         $user = Auth::user();
         if (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
         $leaves = $this->eligibleBulkQuery($ids)
             ->whereIn('status', ['pending_hod', 'pending_principal'])
-            ->get();
+            ->get(['id', 'employee_id', 'nature', 'days']);
 
         if ($leaves->isEmpty()) {
             return redirect()->back()->with('error', 'No pending requests found to approve');
         }
 
-        foreach ($leaves as $leave) {
-            $leave->update([
+        DB::transaction(function () use ($leaves, $user) {
+            $now = now();
+            LeaveRequest::whereIn('id', $leaves->pluck('id'))->update([
                 'status' => 'approved',
                 'principal_approved_by' => $user->id,
-                'principal_approved_at' => now(),
+                'principal_approved_at' => $now,
             ]);
 
-            $column = $this->availedColumn($leave->nature);
-            if ($column !== null) {
-                Employee::where('id', $leave->employee_id)->increment($column, $leave->days);
+            // Group leave days by availed column + employee so each column is a single UPDATE.
+            $grouped = [];
+            foreach ($leaves as $leave) {
+                $column = $this->availedColumn($leave->nature);
+                if ($column === null) {
+                    continue;
+                }
+                $grouped[$column][$leave->employee_id] = ($grouped[$column][$leave->employee_id] ?? 0) + (int) $leave->days;
             }
-        }
+
+            foreach ($grouped as $column => $perEmployee) {
+                $cases = '';
+                $bindings = [];
+                foreach ($perEmployee as $employeeId => $days) {
+                    $cases .= ' WHEN ? THEN ?';
+                    $bindings[] = $employeeId;
+                    $bindings[] = $days;
+                }
+                $ids = array_keys($perEmployee);
+                $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+                DB::update(
+                    "UPDATE employees SET `{$column}` = `{$column}` + CASE id{$cases} END WHERE id IN ({$placeholders})",
+                    array_merge($bindings, $ids)
+                );
+            }
+        });
 
         audit_log('leave_bulk_principal_approve', "Bulk approved {$leaves->count()} leave requests");
 
@@ -342,25 +388,24 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
-        $leaves = $this->eligibleBulkQuery($ids)
-            ->whereNotIn('status', ['approved', 'rejected'])
-            ->get();
+        $query = $this->eligibleBulkQuery($ids)
+            ->whereNotIn('status', ['approved', 'rejected']);
 
-        if ($leaves->isEmpty()) {
+        $count = (clone $query)->count();
+
+        if ($count === 0) {
             return redirect()->back()->with('error', 'No pending requests found to reject');
         }
 
-        foreach ($leaves as $leave) {
-            $leave->update(['status' => 'rejected']);
-        }
+        $query->update(['status' => 'rejected']);
 
-        audit_log('leave_bulk_reject', "Bulk rejected {$leaves->count()} leave requests");
+        audit_log('leave_bulk_reject', "Bulk rejected {$count} leave requests");
 
-        return redirect()->back()->with('success', "Rejected {$leaves->count()} leave request(s)");
+        return redirect()->back()->with('success', "Rejected {$count} leave request(s)");
     }
 }

@@ -26,6 +26,7 @@ class LessonReportController extends Controller
             ->when(request('from_date'), fn($q, $v) => $q->whereDate('plan_date', '>=', $v))
             ->when(request('to_date'), fn($q, $v) => $q->whereDate('plan_date', '<=', $v))
             ->orderByDesc('plan_date')
+            ->limit(500)
             ->get()
             ->map(fn($p) => [
                 'id' => $p->id,
@@ -128,7 +129,7 @@ class LessonReportController extends Controller
                 $combined = $p->combinedClasses->map(fn($c) => $c->name)->implode('; ');
                 $day = $p->day ? ($dayLabels[$p->day] ?? $p->day) : '';
 
-                fputcsv($handle, [
+                fputcsv($handle, array_map(self::csvCell(...), [
                     $p->employee?->name ?? '',
                     $p->employee?->emp_id ?? '',
                     $p->employee?->designation ?? '',
@@ -150,7 +151,7 @@ class LessonReportController extends Controller
                     $p->hod_approved_at?->toDateTimeString() ?? '',
                     $p->principalApprover?->name ?? '',
                     $p->principal_approved_at?->toDateTimeString() ?? '',
-                ]);
+                ]));
             }
 
             fclose($handle);
@@ -159,5 +160,22 @@ class LessonReportController extends Controller
         audit_log('lesson_report_export', "Exported lesson reports to CSV: {$filename}");
 
         return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * Neutralise spreadsheet formula injection. Cells beginning with
+     * =, +, -, @, TAB or CR would otherwise be executed by Excel/LibreOffice
+     * when the exported file is opened. Lesson plan topic/description are
+     * authored by ordinary staff, so this is attacker-controlled input.
+     */
+    private static function csvCell(mixed $value): string
+    {
+        $value = (string) ($value ?? '');
+
+        if ($value !== '' && preg_match('/\A[=+\-@\t\r]/', $value) === 1) {
+            $value = "'" . $value;
+        }
+
+        return $value;
     }
 }

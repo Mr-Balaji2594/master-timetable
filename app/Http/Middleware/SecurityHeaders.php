@@ -10,6 +10,8 @@ class SecurityHeaders
 {
     public function handle(Request $request, Closure $next): Response
     {
+        $this->dropCrossOriginReferer($request);
+
         $response = $next($request);
 
         $response->headers->set('X-Frame-Options', 'DENY');
@@ -17,6 +19,12 @@ class SecurityHeaders
         $response->headers->set('Referrer-Policy', 'strict-origin-when-cross-origin');
         $response->headers->set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
         $response->headers->set('X-Permitted-Cross-Domain-Policies', 'none');
+
+        // Every page behind auth carries staff PII; keep it out of the
+        // browser and any shared/proxy cache entirely rather than relying
+        // on the default `no-cache, private` revalidation semantics.
+        $response->headers->set('Cache-Control', 'no-store, private');
+        $response->headers->set('Pragma', 'no-cache');
 
         if (app()->environment('production')) {
             $response->headers->set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -53,5 +61,33 @@ class SecurityHeaders
         }
 
         return $response;
+    }
+
+    /**
+     * redirect()->back() resolves its target from the Referer header first
+     * (UrlGenerator::previous()), so an attacker-controlled cross-origin
+     * Referer turns every `->back()` into an open redirect. Only a referer
+     * pointing back at this host is usable anyway, so drop the rest before
+     * the controller runs.
+     */
+    private function dropCrossOriginReferer(Request $request): void
+    {
+        $referer = $request->headers->get('referer');
+
+        if ($referer === null || $referer === '') {
+            return;
+        }
+
+        $scheme = parse_url($referer, PHP_URL_SCHEME);
+        $host = parse_url($referer, PHP_URL_HOST);
+
+        $sameOrigin = is_string($scheme)
+            && in_array($scheme, ['http', 'https'], true)
+            && is_string($host)
+            && strcasecmp($host, $request->getHost()) === 0;
+
+        if (! $sameOrigin) {
+            $request->headers->remove('referer');
+        }
     }
 }

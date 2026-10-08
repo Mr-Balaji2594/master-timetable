@@ -32,4 +32,19 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*'),
         );
+
+        // QueryException messages embed the full SQL *with bindings*, which has
+        // included bcrypt hashes (INSERT INTO employees ... password) in
+        // storage/logs. Log the driver error plus the placeholder SQL only.
+        $exceptions->report(function (\Illuminate\Database\QueryException $e) {
+            \Illuminate\Support\Facades\Log::error(
+                'Database query failed: ' . ($e->getPrevious()?->getMessage() ?? 'unknown error'),
+                [
+                    'sql' => $e->getSql(),
+                    'exception' => \Illuminate\Database\QueryException::class,
+                ]
+            );
+
+            return false;
+        });
     })->create();

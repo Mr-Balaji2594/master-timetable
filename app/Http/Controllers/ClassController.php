@@ -46,15 +46,15 @@ class ClassController extends Controller
     public function store()
     {
         if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
             'name' => 'required|string|max:255',
             'department_id' => 'required|integer|exists:departments,id',
             'program_type' => 'required|string|in:UG,PG',
-            'batch_year' => 'nullable',
-            'year' => 'nullable',
+            'batch_year' => 'nullable|integer|min:1900|max:2200',
+            'year' => 'nullable|string|max:5',
             'block' => 'nullable|string|in:Main,Old,New',
             'floor' => 'nullable|string|in:Ground,Floor 1,Floor 2',
         ]);
@@ -68,15 +68,15 @@ class ClassController extends Controller
     public function update(SchoolClass $class)
     {
         if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
             'name' => 'required|string|max:255',
             'department_id' => 'required|integer|exists:departments,id',
             'program_type' => 'required|string|in:UG,PG',
-            'batch_year' => 'nullable',
-            'year' => 'nullable',
+            'batch_year' => 'nullable|integer|min:1900|max:2200',
+            'year' => 'nullable|string|max:5',
             'block' => 'nullable|string|in:Main,Old,New',
             'floor' => 'nullable|string|in:Ground,Floor 1,Floor 2',
         ]);
@@ -91,7 +91,7 @@ class ClassController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $class->delete();

@@ -4,12 +4,10 @@ import { useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
-import { pdf } from '@react-pdf/renderer'
 import DataTable from '../../Components/DataTable'
 import FlashAlert from '../../Components/FlashAlert'
 import Select2Field from '../../Components/Select2Field'
 import Select2 from '../../Components/Select2'
-import WorkloadPDF from '../../Components/WorkloadPDF'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
 
 export default function Index({ workloads, years, departments, subjects }) {
@@ -122,6 +120,10 @@ export default function Index({ workloads, years, departments, subjects }) {
     }, [departments, user?.department_id])
 
     const handlePrint = async () => {
+        const [{ pdf }, { default: WorkloadPDF }] = await Promise.all([
+            import('@react-pdf/renderer'),
+            import('../../Components/WorkloadPDF'),
+        ])
         const blob = await pdf(
             <WorkloadPDF
                 workloads={filteredWorkloads}

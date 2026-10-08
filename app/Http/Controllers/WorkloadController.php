@@ -41,10 +41,10 @@ class WorkloadController extends Controller
         $user = Auth::user();
 
         $data = request()->validate([
-            'year' => 'required|string',
+            'year' => 'required|string|max:20',
             'sem_mode' => 'required|string|in:odd,even',
             'department_id' => 'required|integer|exists:departments,id',
-            'subject_name' => 'required|string',
+            'subject_name' => 'required|string|max:255',
             'total_hours' => 'required|numeric|min:0',
         ]);
 
@@ -65,15 +65,19 @@ class WorkloadController extends Controller
         $user = Auth::user();
 
         $data = request()->validate([
-            'year' => 'required|string',
+            'year' => 'required|string|max:20',
             'sem_mode' => 'required|string|in:odd,even',
             'department_id' => 'required|integer|exists:departments,id',
-            'subject_name' => 'required|string',
+            'subject_name' => 'required|string|max:255',
             'total_hours' => 'required|numeric|min:0',
         ]);
 
         if ($user->isStaff() || $user->isHOD()) {
-            if ($data['department_id'] != $user->department_id) {
+            // Both the submitted department AND the row being edited must
+            // belong to the caller, otherwise a HOD could rewrite another
+            // department's workload by sending their own department_id.
+            if ($data['department_id'] != $user->department_id
+                || (int) $workload->department_id !== (int) $user->department_id) {
                 return redirect()->back()->with('error', 'You can only edit workload for your own department');
             }
         }

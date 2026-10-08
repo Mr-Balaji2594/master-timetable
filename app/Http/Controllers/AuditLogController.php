@@ -14,19 +14,27 @@ class AuditLogController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
-        $query = AuditLog::when(request('emp_id'), fn($q, $v) => $q->where('emp_id', 'like', "%{$v}%"))
-            ->when(request('action'), fn($q, $v) => $q->where('action', 'like', "%{$v}%"))
-            ->when(request('from_date'), fn($q, $v) => $q->whereDate('created_at', '>=', $v))
-            ->when(request('to_date'), fn($q, $v) => $q->whereDate('created_at', '<=', $v));
+        $filters = [
+            'emp_id' => scalar_input('emp_id'),
+            'action' => scalar_input('action'),
+            'from_date' => scalar_input('from_date'),
+            'to_date' => scalar_input('to_date'),
+        ];
 
-        $logs = (clone $query)->orderByDesc('id')->get();
+        $logs = AuditLog::query()
+            ->when($filters['emp_id'] !== null && $filters['emp_id'] !== '', fn($q, $v) => $q->where('emp_id', 'like', '%' . like_escape($v) . '%'))
+            ->when($filters['action'] !== null && $filters['action'] !== '', fn($q, $v) => $q->where('action', 'like', '%' . like_escape($v) . '%'))
+            ->when(!empty($filters['from_date']), fn($q, $v) => $q->where('created_at', '>=', $v . ' 00:00:00'))
+            ->when(!empty($filters['to_date']), fn($q, $v) => $q->where('created_at', '<=', $v . ' 23:59:59'))
+            ->orderByDesc('id')
+            ->paginate(25);
 
-        $empNames = Employee::whereIn('emp_id', $logs->pluck('emp_id'))->pluck('name', 'emp_id');
+        $empNames = Employee::whereIn('emp_id', $logs->pluck('emp_id')->filter())->pluck('name', 'emp_id');
 
-        $logs = $logs->map(fn($log) => [
+        $logs->through(fn($log) => [
             'id' => $log->id,
             'user_id' => $log->user_id,
             'emp_id' => $log->emp_id,
@@ -44,7 +52,7 @@ class AuditLogController extends Controller
 
         return Inertia::render('AuditLog/Index', [
             'logs' => $logs,
-            'filters' => request()->only(['emp_id', 'action', 'from_date', 'to_date']),
+            'filters' => $filters,
         ]);
     }
 }

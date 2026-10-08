@@ -33,7 +33,11 @@ export default function Login({ departments }) {
             <div className="login-card">
                 <div className="login-card-header">
                     <div className="login-logo">
-                        <img src="/images/favicon.png" alt="Master Timetable Logo" className="login-logo-img" />
+                        <img
+                            src="/images/favicon.png"
+                            alt="Master Timetable Logo"
+                            className="login-logo-img"
+                        />
                     </div>
                     <h3>Welcome Back</h3>
                     <p className="login-subtitle">Sign in to your account</p>

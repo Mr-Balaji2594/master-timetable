@@ -6,10 +6,25 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 
 class Employee extends Authenticatable
 {
+    /**
+     * Ordered role hierarchy. Higher number == more authority.
+     * Used to stop a lower-privileged actor from granting, changing or
+     * acting upon an account at or above their own level.
+     */
+    public const ROLE_LEVELS = [
+        'staff' => 1,
+        'hod' => 2,
+        'vice_principal' => 3,
+        'principal' => 4,
+        'admin' => 5,
+        'super_admin' => 6,
+    ];
+
     public $timestamps = false;
 
     protected $fillable = [
         'emp_id', 'department_id', 'name', 'designation', 'mode',
+        'email', 'phone',
         'total_leave_per_year', 'casual_leave_limit', 'medical_leave_limit',
         'onduty_leave_limit', 'early_permission_limit', 'late_permission_limit', 'deputation_limit',
         'casual_leave_availed', 'medical_leave_availed', 'onduty_leave_availed',
@@ -103,13 +118,83 @@ class Employee extends Authenticatable
         return $this->role === 'staff';
     }
 
-    public function getDeptIdAttribute()
+    public function roleLevel(): int
     {
-        return $this->department_id;
+        return self::ROLE_LEVELS[$this->role] ?? 0;
     }
 
-    public function getDeptNameAttribute()
+    public function outranks(string $role): bool
     {
-        return $this->department?->name;
+        return $this->roleLevel() > (self::ROLE_LEVELS[$role] ?? PHP_INT_MAX);
+    }
+
+    public function outranksEmployee(?self $other): bool
+    {
+        if ($other === null) {
+            return false;
+        }
+
+        return $this->roleLevel() > $other->roleLevel();
+    }
+
+    /**
+     * Is this account allowed to grant $role to somebody else?
+     *
+     * - super_admin: everything.
+     * - admin: every account except super_admin (so a compromised admin
+     *   cannot mint a super_admin, but administrators stay manageable).
+     * - everyone else: strictly below their own rank.
+     */
+    public function canAssignRole(string $role): bool
+    {
+        if (! array_key_exists($role, self::ROLE_LEVELS)) {
+            return false;
+        }
+
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($this->isAdmin()) {
+            return $role !== 'super_admin';
+        }
+
+        return $this->outranks($role);
+    }
+
+    /**
+     * Is this account allowed to edit / deactivate / reset / delete $other?
+     * The same ladder as canAssignRole(), so nobody can act on an account
+     * with more authority than themselves.
+     */
+    public function canManageAccount(?self $other): bool
+    {
+        if ($other === null) {
+            return false;
+        }
+
+        if ($this->isSuperAdmin()) {
+            return true;
+        }
+
+        if ($this->isAdmin()) {
+            return ! $other->isSuperAdmin();
+        }
+
+        return $this->outranksEmployee($other);
+    }
+
+    /**
+     * Every role this account is allowed to grant.
+     *
+     * @return list<string>
+     */
+    public function assignableRoles(): array
+    {
+        return array_keys(array_filter(
+            self::ROLE_LEVELS,
+            fn (string $role) => $this->canAssignRole($role),
+            ARRAY_FILTER_USE_KEY
+        ));
     }
 }

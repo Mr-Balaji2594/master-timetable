@@ -58,7 +58,7 @@ class StaffSubjectController extends Controller
     {
         $user = Auth::user();
         if (!$this->canAssign()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
@@ -66,6 +66,13 @@ class StaffSubjectController extends Controller
             'subject_ids' => 'required|array',
             'subject_ids.*' => 'integer|exists:subjects,id',
         ]);
+
+        if ($user->isHOD()) {
+            $employee = Employee::find($data['employee_id']);
+            if ($employee === null || (int) $employee->department_id !== (int) $user->department_id) {
+                abort(403, 'You can only assign subjects to staff in your department.');
+            }
+        }
 
         $created = 0;
         foreach ($data['subject_ids'] as $subjectId) {
@@ -94,7 +101,12 @@ class StaffSubjectController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isHOD()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ($user->isHOD()
+            && (int) $staffSubject->employee?->department_id !== (int) $user->department_id) {
+            abort(403, 'You can only remove subjects from staff in your department.');
         }
 
         $staffSubject->delete();

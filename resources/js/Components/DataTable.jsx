@@ -152,14 +152,21 @@ export default function DataTable({
     return cells
   })
 
+  // Neutralise spreadsheet formula injection: a cell beginning with
+  // =, +, -, @, TAB or CR is executed by Excel/LibreOffice on open.
+  const sanitizeCsvCell = (value) => {
+    const text = String(value ?? '')
+    return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+  }
+
   const exportCsv = () => {
     const headers = exportableColumns.map(col => typeof col.columnDef.header === 'string' ? col.columnDef.header : col.id)
     const lines = filteredRows.map(row => headers.map(h => {
       const col = exportableColumns.find(c => (typeof c.columnDef.header === 'string' ? c.columnDef.header : c.id) === h)
       const value = col ? formatDate(row.getValue(col.id)) ?? '' : ''
-      return `"${String(value).replace(/"/g, '""')}"`
+      return `"${sanitizeCsvCell(value).replace(/"/g, '""')}"`
     }).join(','))
-    downloadFile([headers.map(h => `"${h.replace(/"/g, '""')}"`).join(',')].concat(lines).join('\n'), `${exportFilename}_${new Date().toISOString().slice(0, 10)}.csv`)
+    downloadFile([headers.map(h => `"${sanitizeCsvCell(h).replace(/"/g, '""')}"`).join(',')].concat(lines).join('\n'), `${exportFilename}_${new Date().toISOString().slice(0, 10)}.csv`)
   }
 
   const copyTable = async () => {

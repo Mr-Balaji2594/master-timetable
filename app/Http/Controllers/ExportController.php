@@ -10,7 +10,7 @@ class ExportController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $type = request('type', 'report');

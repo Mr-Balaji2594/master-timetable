@@ -10,8 +10,6 @@ import FormErrors from '../../Components/FormErrors'
 import FlashAlert from '../../Components/FlashAlert'
 import { showConfirm, showConfirmCustom } from '../../Helpers/sweetAlert'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
-import { pdf } from '@react-pdf/renderer'
-import TimetablePDF from '../../Components/TimetablePDF'
 
 const dayNames = ['I', 'II', 'III', 'IV', 'V', 'VI']
 const PERIODS = [1, 2, 3, 4, 5]
@@ -258,6 +256,10 @@ export default function Index({ slots, employees, classes, allClasses, subjects 
     const handlePrint = async () => {
         const emp = employees?.find(e => e.id == filters.employee_id)
         const cls = classes?.find(c => c.id == filters.class_id)
+        const [{ pdf }, { default: TimetablePDF }] = await Promise.all([
+            import('@react-pdf/renderer'),
+            import('../../Components/TimetablePDF'),
+        ])
         const blob = await pdf(
             <TimetablePDF
                 slots={filtered}

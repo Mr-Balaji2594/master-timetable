@@ -50,9 +50,11 @@ class CommonPaperController extends Controller
             ->orderBy('name')
             ->get(['id', 'name', 'department_id', 'year']);
 
-        $commonSubjectOptions = Subject::where('is_common', true)
-            ->orderBy('name')
-            ->get(['id', 'name', 'code']);
+        $commonSubjectOptions = $commonSubjects->map(fn($s) => [
+            'id' => $s['id'],
+            'name' => $s['name'],
+            'code' => $s['code'],
+        ])->values();
 
         return Inertia::render('CommonPapers/Index', [
             'commonSubjects' => $commonSubjects,
@@ -65,7 +67,7 @@ class CommonPaperController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
@@ -96,7 +98,7 @@ class CommonPaperController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
@@ -132,7 +134,7 @@ class CommonPaperController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         CommonPaperAllocation::where('subject_id', $commonPaperAllocation->subject_id)->delete();

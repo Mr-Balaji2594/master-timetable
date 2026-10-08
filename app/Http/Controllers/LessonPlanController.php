@@ -30,6 +30,7 @@ class LessonPlanController extends Controller
                     ->orWhere('status', 'pending_principal');
             }))
             ->orderByDesc('plan_date')
+            ->limit(500)
             ->get()
             ->map(fn($p) => [
                 'id' => $p->id,
@@ -94,7 +95,7 @@ class LessonPlanController extends Controller
         $user = Auth::user();
 
         if (!$user->isHOD()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         if ($lessonPlan->status !== 'pending_hod') {
@@ -124,11 +125,15 @@ class LessonPlanController extends Controller
     {
         $user = Auth::user();
         if (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         if (!in_array($lessonPlan->status, ['pending_hod', 'pending_principal'])) {
             return redirect()->back()->with('error', 'Lesson plan cannot be approved at this stage');
+        }
+
+        if ((int) $lessonPlan->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot approve your own lesson plan');
         }
 
         $lessonPlan->update([
@@ -183,7 +188,11 @@ class LessonPlanController extends Controller
                 return redirect()->back()->with('error', 'You can only reject plans from your department');
             }
         } elseif (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ((int) $lessonPlan->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot reject your own lesson plan');
         }
 
         if (in_array($lessonPlan->status, ['rejected', 'approved'])) {
@@ -230,6 +239,9 @@ class LessonPlanController extends Controller
         $user = Auth::user();
         $query = LessonPlan::whereIn('id', $ids);
 
+        // Nobody gets to bulk-approve a plan they authored themselves.
+        $query->where('employee_id', '!=', $user->id);
+
         if (!$user->isAdmin() && !$user->isPrincipal()) {
             $query->whereHas('employee', fn($q) => $q->where('department_id', $user->department_id));
         }
@@ -241,87 +253,84 @@ class LessonPlanController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
-        $plans = $this->eligibleBulkQuery($ids)
-            ->where('status', 'pending_hod')
-            ->get();
+        $query = $this->eligibleBulkQuery($ids)
+            ->where('status', 'pending_hod');
 
-        if ($plans->isEmpty()) {
+        $count = (clone $query)->count();
+
+        if ($count === 0) {
             return redirect()->back()->with('error', 'No pending plans found to forward');
         }
 
         $now = now();
-        foreach ($plans as $plan) {
-            $plan->update([
-                'status' => 'pending_principal',
-                'hod_approved_by' => $user->id,
-                'hod_approved_at' => $now,
-            ]);
-        }
+        $query->update([
+            'status' => 'pending_principal',
+            'hod_approved_by' => $user->id,
+            'hod_approved_at' => $now,
+        ]);
 
-        audit_log('lesson_plan_bulk_hod_approve', "Bulk forwarded {$plans->count()} lesson plans to principal");
+        audit_log('lesson_plan_bulk_hod_approve', "Bulk forwarded {$count} lesson plans to principal");
 
-        return redirect()->back()->with('success', "Forwarded {$plans->count()} lesson plan(s) to Principal");
+        return redirect()->back()->with('success', "Forwarded {$count} lesson plan(s) to Principal");
     }
 
     public function bulkApprovePrincipal()
     {
         $user = Auth::user();
         if (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
-        $plans = $this->eligibleBulkQuery($ids)
-            ->whereIn('status', ['pending_hod', 'pending_principal'])
-            ->get();
+        $query = $this->eligibleBulkQuery($ids)
+            ->whereIn('status', ['pending_hod', 'pending_principal']);
 
-        if ($plans->isEmpty()) {
+        $count = (clone $query)->count();
+
+        if ($count === 0) {
             return redirect()->back()->with('error', 'No pending plans found to approve');
         }
 
-        foreach ($plans as $plan) {
-            $plan->update([
-                'status' => 'approved',
-                'principal_approved_by' => $user->id,
-                'principal_approved_at' => now(),
-            ]);
-        }
+        $query->update([
+            'status' => 'approved',
+            'principal_approved_by' => $user->id,
+            'principal_approved_at' => now(),
+        ]);
 
-        audit_log('lesson_plan_bulk_principal_approve', "Bulk approved {$plans->count()} lesson plans");
+        audit_log('lesson_plan_bulk_principal_approve', "Bulk approved {$count} lesson plans");
 
-        return redirect()->back()->with('success', "Approved {$plans->count()} lesson plan(s)");
+        return redirect()->back()->with('success', "Approved {$count} lesson plan(s)");
     }
 
     public function bulkReject()
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
-        $plans = $this->eligibleBulkQuery($ids)
-            ->whereNotIn('status', ['approved', 'rejected'])
-            ->get();
+        $query = $this->eligibleBulkQuery($ids)
+            ->whereNotIn('status', ['approved', 'rejected']);
 
-        if ($plans->isEmpty()) {
+        $count = (clone $query)->count();
+
+        if ($count === 0) {
             return redirect()->back()->with('error', 'No pending plans found to reject');
         }
 
-        foreach ($plans as $plan) {
-            $plan->update(['status' => 'rejected']);
-        }
+        $query->update(['status' => 'rejected']);
 
-        audit_log('lesson_plan_bulk_reject', "Bulk rejected {$plans->count()} lesson plans");
+        audit_log('lesson_plan_bulk_reject', "Bulk rejected {$count} lesson plans");
 
-        return redirect()->back()->with('success', "Rejected {$plans->count()} lesson plan(s)");
+        return redirect()->back()->with('success', "Rejected {$count} lesson plan(s)");
     }
 
     private function validatedPlanData(): array

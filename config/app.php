@@ -123,4 +123,18 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Trusted Proxies
+    |--------------------------------------------------------------------------
+    |
+    | Comma separated list of proxy IPs/CIDRs whose X-Forwarded-* headers may
+    | be believed. Only loopback is trusted by default so a directly exposed
+    | instance cannot have its client IP, or forwarded host, forged. Set
+    | TRUSTED_PROXIES to your real reverse proxy address(es) when behind one.
+    |
+    */
+
+    'trusted_proxies' => env('TRUSTED_PROXIES', '127.0.0.1,::1'),
+
 ];

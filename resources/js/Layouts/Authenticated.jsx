@@ -141,6 +141,24 @@ const navigation = [
         roles: ["any"],
     },
     {
+        name: "Resource Booking",
+        href: "/resource-booking",
+        icon: "folder",
+        roles: ["admin", "super_admin", "principal", "hod", "staff"],
+    },
+    {
+        name: "Booking Management",
+        href: "/resource-booking/admin",
+        icon: "clipboard-check",
+        roles: ["admin", "super_admin", "principal"],
+    },
+    {
+        name: "Resource Management",
+        href: "/resources/manage",
+        icon: "gear",
+        roles: ["admin", "super_admin"],
+    },
+    {
         name: "Common Papers",
         href: "/common-papers",
         icon: "globe2",
@@ -236,6 +254,9 @@ function getPageTitle(path) {
         "/earned-leave": "Earned Leave",
         "/common-papers": "Common Papers",
         "/login-attempts": "Login Attempts",
+        "/resource-booking": "Resource Booking",
+        "/resource-booking/admin": "Booking Management",
+        "/resources/manage": "Resource Management",
     };
     return titles[path] || "Dashboard";
 }
@@ -263,6 +284,9 @@ function getPageIcon(path) {
         "/earned-leave": "calendar-check",
         "/common-papers": "globe2",
         "/login-attempts": "shield-lock",
+        "/resource-booking": "folder",
+        "/resource-booking/admin": "clipboard-check",
+        "/resources/manage": "gear",
     };
     return icons[path] || "circle";
 }

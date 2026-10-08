@@ -226,10 +226,10 @@ INSERT INTO departments (name, code) VALUES
 ('PG Commerce', 'MC')
 ON DUPLICATE KEY UPDATE name = name;
 
--- Insert default admin (username: admin, password: REMOVED)
-INSERT INTO employees (emp_id, department_id, name, designation, role, password) 
-VALUES ('ADMIN001', 1, 'System Administrator', 'Admin', 'admin', '<REDACTED_HASH>')
-ON DUPLICATE KEY UPDATE name = name;
+-- NOTE: no admin account is seeded here on purpose. Seeding a well-known
+-- password in a checked-in file is how default credentials end up in production.
+-- Create the first admin with db/create_admin.php, which reads credentials from
+-- the environment and generates a random password.
 
 -- Insert sample classes
 INSERT INTO classes (name, department_id, batch_year, year, section) VALUES

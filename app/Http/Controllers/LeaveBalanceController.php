@@ -44,7 +44,7 @@ class LeaveBalanceController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal() && !$user->isHOD()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
@@ -75,7 +75,7 @@ class LeaveBalanceController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         Employee::query()->update([

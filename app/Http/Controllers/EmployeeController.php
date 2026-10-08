@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Rules\StrongPassword;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 
 class EmployeeController extends Controller
@@ -17,6 +18,24 @@ class EmployeeController extends Controller
         return $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
     }
 
+    /**
+     * Roles the caller is allowed to grant.
+     */
+    private function assignableRoles(): array
+    {
+        return Auth::user()->assignableRoles();
+    }
+
+    /**
+     * Blocks acting on an account with more authority than the caller.
+     */
+    private function ensureCanManage(Employee $target): void
+    {
+        if (! Auth::user()->canManageAccount($target)) {
+            abort(403, 'You cannot manage an account with equal or higher privileges.');
+        }
+    }
+
     public function index()
     {
         $user = Auth::user();
@@ -25,6 +44,7 @@ class EmployeeController extends Controller
             ->when(request('department_id'), fn($q, $v) => $q->where('department_id', $v))
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('emp_id')
+            ->limit(1000)
             ->get()
             ->map(fn($e) => [
                 'id' => $e->id,
@@ -50,8 +70,14 @@ class EmployeeController extends Controller
 
     public function store()
     {
-        if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $this->canModify()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $assignable = $this->assignableRoles();
+
+        if ($assignable === []) {
+            abort(403, 'You are not allowed to create accounts.');
         }
 
         $data = request()->validate([
@@ -60,7 +86,7 @@ class EmployeeController extends Controller
             'name' => 'required|string|max:255',
             'designation' => 'nullable|string|max:255',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
-            'role' => 'required|string|in:super_admin,admin,principal,vice_principal,hod,staff',
+            'role' => ['required', 'string', Rule::in($assignable)],
             'password' => ['required', 'string', new StrongPassword],
         ]);
 
@@ -77,9 +103,24 @@ class EmployeeController extends Controller
 
     public function update(Employee $employee)
     {
-        if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $this->canModify()) {
+            abort(403, 'Unauthorized');
         }
+
+        $user = Auth::user();
+        $isSelf = $employee->id === $user->id;
+
+        if (! $isSelf) {
+            $this->ensureCanManage($employee);
+        }
+
+        $assignable = $this->assignableRoles();
+
+        // When editing yourself the submitted role is discarded below, so it only
+        // has to be a syntactically valid value the form is allowed to send.
+        $roleRule = $isSelf
+            ? Rule::in(array_keys(Employee::ROLE_LEVELS))
+            : Rule::in($assignable);
 
         $data = request()->validate([
             'emp_id' => 'required|string|max:50|unique:employees,emp_id,' . $employee->id,
@@ -87,9 +128,15 @@ class EmployeeController extends Controller
             'name' => 'required|string|max:255',
             'designation' => 'nullable|string|max:255',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
-            'role' => 'required|string|in:super_admin,admin,principal,vice_principal,hod,staff',
+            'role' => ['required', 'string', $roleRule],
             'is_active' => 'boolean',
         ]);
+
+        if ($isSelf) {
+            // Never allow granting yourself a new role or toggling your own
+            // account status through this endpoint.
+            unset($data['role'], $data['is_active']);
+        }
 
         if (request('password')) {
             request()->validate(['password' => ['string', new StrongPassword]]);
@@ -106,9 +153,11 @@ class EmployeeController extends Controller
     public function destroy(Employee $employee)
     {
         $user = Auth::user();
-        if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $user->isAdmin() || $user->id === $employee->id) {
+            abort(403, 'Unauthorized');
         }
+
+        $this->ensureCanManage($employee);
 
         $employee->delete();
         audit_log('employee_delete', "Deleted employee: {$employee->emp_id} - {$employee->name}");
@@ -119,9 +168,11 @@ class EmployeeController extends Controller
     public function resetPassword(Employee $employee)
     {
         $user = Auth::user();
-        if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $user->isAdmin()) {
+            abort(403, 'Unauthorized');
         }
+
+        $this->ensureCanManage($employee);
 
         $tempPassword = generate_temp_password();
         $employee->update([
@@ -135,8 +186,8 @@ class EmployeeController extends Controller
 
     public function toggleStatus(Employee $employee)
     {
-        if (!$this->canModify()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+        if (! $this->canModify()) {
+            abort(403, 'Unauthorized');
         }
 
         // Prevent deactivating your own account
@@ -144,7 +195,9 @@ class EmployeeController extends Controller
             return redirect()->back()->with('error', 'You cannot change your own account status.');
         }
 
-        $newStatus = !$employee->is_active;
+        $this->ensureCanManage($employee);
+
+        $newStatus = ! $employee->is_active;
         $employee->update(['is_active' => $newStatus]);
 
         $statusLabel = $newStatus ? 'activated' : 'deactivated';

@@ -14,7 +14,8 @@ class DepartmentController extends Controller
     {
         $user = Auth::user();
 
-        $departments = Department::withCount(['employees', 'subjects'])
+        $departments = Department::with('hod')
+            ->withCount(['employees', 'subjects'])
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('id', $user->department_id))
             ->orderBy('name')
             ->get()
@@ -44,6 +45,11 @@ class DepartmentController extends Controller
 
     public function store()
     {
+        $user = Auth::user();
+        if (!$user->isAdmin() && !$user->isPrincipal()) {
+            abort(403, 'Only administrators can create departments.');
+        }
+
         $data = request()->validate([
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:50|unique:departments,code',
@@ -60,6 +66,16 @@ class DepartmentController extends Controller
 
     public function update(Department $department)
     {
+        $user = Auth::user();
+
+        $isOwnDepartment = (int) $department->id === (int) $user->department_id;
+        $canManage = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal()
+            || ($user->isHOD() && $isOwnDepartment);
+
+        if (! $canManage) {
+            abort(403, 'You are not allowed to modify this department.');
+        }
+
         $data = request()->validate([
             'name' => 'required|string|max:255',
             'code' => 'required|string|max:50|unique:departments,code,' . $department->id,
@@ -67,6 +83,11 @@ class DepartmentController extends Controller
             'branch_code' => 'nullable|string|max:50',
             'staff_count' => 'nullable|integer|min:0',
         ]);
+
+        // Only admin/principal may reassign who heads a department.
+        if (! $user->isAdmin() && ! $user->isPrincipal()) {
+            unset($data['hod_id']);
+        }
 
         $department->update($data);
         audit_log('department_update', "Updated department: {$data['name']}");
@@ -78,7 +99,7 @@ class DepartmentController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $department->delete();

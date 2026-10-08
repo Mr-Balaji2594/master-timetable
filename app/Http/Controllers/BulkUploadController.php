@@ -7,13 +7,22 @@ use App\Models\Employee;
 use App\Models\SchoolClass;
 use App\Models\Subject;
 use App\Models\TimetableSlot;
+use App\Rules\StrongPassword;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Validator;
 use Inertia\Inertia;
 
 class BulkUploadController extends Controller
 {
     private const ENTITIES = ['departments', 'employees', 'classes', 'subjects', 'timetable'];
+
+    private array $departmentCache = [];
+    private array $classCache = [];
+    private array $subjectCache = [];
+    private array $employeeCache = [];
+    private array $slotExistsCache = [];
 
     public function index()
     {
@@ -33,11 +42,11 @@ class BulkUploadController extends Controller
     {
         $user = Auth::user();
         if (!$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         $data = request()->validate([
-            'file' => 'required|file|mimes:csv,tsv,txt',
+            'file' => 'required|file|mimes:csv,tsv,txt|max:5120',
             'type' => 'required|string|in:' . implode(',', self::ENTITIES),
             'skip_duplicates' => 'nullable|boolean',
         ]);
@@ -65,6 +74,7 @@ class BulkUploadController extends Controller
         $skipped = 0;
         $errors = [];
 
+        DB::disableQueryLog();
         DB::beginTransaction();
         try {
             $line = 1;
@@ -88,9 +98,11 @@ class BulkUploadController extends Controller
         } catch (\Throwable $e) {
             DB::rollBack();
             fclose($handle);
+            DB::enableQueryLog();
             throw $e;
         }
 
+        DB::enableQueryLog();
         fclose($handle);
 
         audit_log('bulk_import', "Imported {$imported} {$data['type']} records");
@@ -149,13 +161,48 @@ class BulkUploadController extends Controller
     private function resolveDepartment(string $value): Department
     {
         $value = trim($value);
-        $dept = Department::where('name', $value)
-            ->orWhere('code', $value)
-            ->first();
-        if (!$dept) {
+
+        if (array_key_exists($value, $this->departmentCache)) {
+            $cached = $this->departmentCache[$value];
+        } else {
+            $cached = Department::where('name', $value)
+                ->orWhere('code', $value)
+                ->first();
+            $this->departmentCache[$value] = $cached;
+        }
+
+        if (!$cached) {
             throw new \Exception("Department '{$value}' not found");
         }
-        return $dept;
+
+        return $cached;
+    }
+
+    private function findClass(string $value): ?SchoolClass
+    {
+        $key = trim($value);
+        if (!array_key_exists($key, $this->classCache)) {
+            $this->classCache[$key] = SchoolClass::where('name', $key)->first();
+        }
+        return $this->classCache[$key];
+    }
+
+    private function findSubject(string $value): ?Subject
+    {
+        $key = trim($value);
+        if (!array_key_exists($key, $this->subjectCache)) {
+            $this->subjectCache[$key] = Subject::where('code', $key)->orWhere('name', $key)->first();
+        }
+        return $this->subjectCache[$key];
+    }
+
+    private function findEmployee(string $value): ?Employee
+    {
+        $key = trim($value);
+        if (!array_key_exists($key, $this->employeeCache)) {
+            $this->employeeCache[$key] = Employee::where('emp_id', $key)->first();
+        }
+        return $this->employeeCache[$key];
     }
 
     private function importDepartment(array $record): string
@@ -185,17 +232,36 @@ class BulkUploadController extends Controller
 
         $dept = $this->resolveDepartment($record['department']);
 
+        $role = $record['role'] ?? 'staff';
+        if (!array_key_exists($role, Employee::ROLE_LEVELS)) {
+            throw new \Exception("Invalid role '{$role}'");
+        }
+
+        // Never fall back to a shared, guessable default. An empty password
+        // cell yields a per-account random secret that nobody knows, so the
+        // admin mints a real one through the reset-password flow instead.
+        $password = trim((string) ($record['password'] ?? ''));
+        if ($password === '') {
+            $password = bin2hex(random_bytes(16));
+        } else {
+            $validator = Validator::make(['password' => $password], ['password' => ['required', 'string', new StrongPassword]]);
+            if ($validator->fails()) {
+                throw new \Exception('Password for ' . $empId . ': ' . $validator->errors()->first('password'));
+            }
+        }
+
         Employee::create([
             'emp_id' => $empId,
             'department_id' => $dept->id,
             'name' => trim($record['name']),
             'designation' => $record['designation'] ?? null,
             'mode' => $record['mode'] ?? 'permanent',
-            'role' => $record['role'] ?? 'staff',
+            'role' => $role,
             'email' => $record['email'] ?? null,
             'phone' => $record['phone'] ?? null,
-            'password' => bcrypt($record['password'] ?? 'password123'),
+            'password' => Hash::make($password),
             'is_active' => filter_var($record['is_active'] ?? true, FILTER_VALIDATE_BOOLEAN),
+            'must_change_password' => true,
         ]);
         return 'created';
     }
@@ -250,15 +316,15 @@ class BulkUploadController extends Controller
 
     private function importTimetable(array $record): string
     {
-        $class = SchoolClass::where('name', trim($record['class']))->first();
+        $class = $this->findClass($record['class']);
         if (!$class) {
             throw new \Exception("Class '{$record['class']}' not found");
         }
-        $subject = Subject::where('code', trim($record['subject']))->orWhere('name', trim($record['subject']))->first();
+        $subject = $this->findSubject($record['subject']);
         if (!$subject) {
             throw new \Exception("Subject '{$record['subject']}' not found");
         }
-        $employee = Employee::where('emp_id', trim($record['employee']))->first();
+        $employee = $this->findEmployee($record['employee']);
         if (!$employee) {
             throw new \Exception("Employee '{$record['employee']}' not found");
         }
@@ -266,11 +332,14 @@ class BulkUploadController extends Controller
         $day = $this->normalizeDay($record['day_of_week']);
         $period = (int) trim($record['period_no']);
 
-        $existing = TimetableSlot::where('class_id', $class->id)
-            ->where('day_of_week', $day)
-            ->where('period_no', $period)
-            ->first();
-        if ($existing) {
+        $slotKey = $class->id . '|' . $day . '|' . $period;
+        if (!array_key_exists($slotKey, $this->slotExistsCache)) {
+            $this->slotExistsCache[$slotKey] = TimetableSlot::where('class_id', $class->id)
+                ->where('day_of_week', $day)
+                ->where('period_no', $period)
+                ->exists();
+        }
+        if ($this->slotExistsCache[$slotKey]) {
             return 'skipped';
         }
 
@@ -283,6 +352,9 @@ class BulkUploadController extends Controller
             'semester' => $record['semester'] ?? null,
             'room_no' => $record['room_no'] ?? null,
         ]);
+
+        $this->slotExistsCache[$slotKey] = true;
+
         return 'created';
     }
 

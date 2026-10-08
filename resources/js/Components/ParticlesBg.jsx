@@ -9,7 +9,10 @@ export default function ParticlesBg() {
         const ctx = canvas.getContext('2d')
         if (!ctx) return
 
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
         let animationFrameId
+        let running = true
         let width = canvas.width = window.innerWidth
         let height = canvas.height = window.innerHeight
 
@@ -19,6 +22,17 @@ export default function ParticlesBg() {
             height = canvas.height = window.innerHeight
         }
         window.addEventListener('resize', handleResize)
+
+        const handleVisibility = () => {
+            if (document.hidden) {
+                running = false
+                cancelAnimationFrame(animationFrameId)
+            } else if (!running) {
+                running = true
+                animate()
+            }
+        }
+        document.addEventListener('visibilitychange', handleVisibility)
 
         let mouse = { x: null, y: null }
 
@@ -62,10 +76,14 @@ export default function ParticlesBg() {
             }
         }
 
-        const particleCount = Math.min(Math.floor((width * height) / 12000), 100)
+        const particleCount = Math.min(
+            Math.floor((width * height) / 12000),
+            window.innerWidth < 768 ? 40 : 100
+        )
         const particles = Array.from({ length: particleCount }, () => new Particle())
 
         const animate = () => {
+            if (!running) return
             ctx.clearRect(0, 0, width, height)
 
             // Draw connecting lines
@@ -120,6 +138,7 @@ export default function ParticlesBg() {
             window.removeEventListener('resize', handleResize)
             window.removeEventListener('mousemove', handleMouseMove)
             document.removeEventListener('mouseleave', handleMouseLeave)
+            document.removeEventListener('visibilitychange', handleVisibility)
             cancelAnimationFrame(animationFrameId)
         }
     }, [])

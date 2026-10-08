@@ -1,5 +1,5 @@
-import { Head, usePage } from '@inertiajs/react'
-import { Card, Form, Row, Col, Modal, Button, Badge } from 'react-bootstrap'
+import { Head, router } from '@inertiajs/react'
+import { Card, Form, Row, Col, Modal, Button, Badge, Pagination } from 'react-bootstrap'
 import { useState } from 'react'
 import Select2 from '../../Components/Select2'
 import DataTable from '../../Components/DataTable'
@@ -15,30 +15,31 @@ const actionOptions = [
     'employee_status_change', 'employee_password_reset',
 ]
 
-export default function Index({ logs }) {
-    const { flash } = usePage().props
-    const [filters, setFilters] = useState({ emp_id: '', action: '', date_from: '', date_to: '' })
+const FILTER_KEYS = ['emp_id', 'action', 'from_date', 'to_date']
+
+export default function Index({ logs, filters = {} }) {
+    const items = logs?.data ?? []
+    const total = logs?.total ?? 0
+    const from = logs?.from ?? 0
+    const to = logs?.to ?? 0
+    const links = logs?.links ?? []
     const [detail, setDetail] = useState(null)
+    const [empIdInput, setEmpIdInput] = useState(filters.emp_id || '')
 
-    const filtered = logs.filter(l =>
-        (!filters.emp_id || (l.emp_id || '').toLowerCase().includes(filters.emp_id.toLowerCase()) || (l.user?.name || '').toLowerCase().includes(filters.emp_id.toLowerCase())) &&
-        (!filters.action || l.action === filters.action) &&
-        (!filters.date_from || l.created_at >= filters.date_from) &&
-        (!filters.date_to || l.created_at <= filters.date_to)
-    )
-
-    const handleDateChange = (key) => (e) => {
-        let val = e.target.value
-        if (val) {
-            const parts = val.split('-')
-            if (parts[0] && parts[0].length > 4) {
-                parts[0] = parts[0].slice(0, 4)
-                val = parts.join('-')
-                e.target.value = val
-            }
-        }
-        setFilters(f => ({ ...f, [key]: val }))
+    const emit = (patch) => {
+        const next = {}
+        FILTER_KEYS.forEach(k => {
+            const value = k in patch ? patch[k] : (filters[k] ?? '')
+            if (value) next[k] = value
+        })
+        router.get('/audit-log', next, { preserveState: true, preserveScroll: true })
     }
+
+    const pageLink = (url) => {
+        if (url) router.visit(url, { preserveState: true, preserveScroll: true })
+    }
+
+    const handleSearch = () => emit({ emp_id: empIdInput.trim() })
 
     const actionLabel = (a) => a?.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || '-'
 
@@ -50,13 +51,34 @@ export default function Index({ logs }) {
                 <Card.Body>
                     <h5 className="mb-3">Audit Log</h5>
                     <Row className="mb-3 g-2">
-                        <Col md={3}><Form.Control type="text" placeholder="Search Emp ID / Name" value={filters.emp_id} onChange={e => setFilters(f => ({ ...f, emp_id: e.target.value }))} /></Col>
-                        <Col md={3}><Select2 value={filters.action} onChange={v => setFilters(f => ({ ...f, action: v }))}
-                            options={actionOptions.map(a => ({ value: a, label: a.replace(/_/g, ' ') }))} placeholder="All Actions" /></Col>
-                        <Col md={3}><Form.Control type="date" value={filters.date_from} onChange={handleDateChange('date_from')} max="9999-12-31" placeholder="From" /></Col>
-                        <Col md={3}><Form.Control type="date" value={filters.date_to} onChange={handleDateChange('date_to')} max="9999-12-31" placeholder="To" /></Col>
+                        <Col md={3}>
+                            <Form.Control
+                                type="text"
+                                placeholder="Search Emp ID / Name"
+                                value={empIdInput}
+                                onChange={e => setEmpIdInput(e.target.value)}
+                                onKeyDown={e => e.key === 'Enter' && handleSearch()}
+                            />
+                        </Col>
+                        <Col md={3}>
+                            <Select2 value={filters.action || ''} onChange={v => emit({ action: v })}
+                                options={actionOptions.map(a => ({ value: a, label: a.replace(/_/g, ' ') }))} placeholder="All Actions" />
+                        </Col>
+                        <Col md={2}>
+                            <Form.Control type="date" value={filters.from_date || ''} max="9999-12-31" placeholder="From"
+                                onChange={e => emit({ from_date: e.target.value })} />
+                        </Col>
+                        <Col md={2}>
+                            <Form.Control type="date" value={filters.to_date || ''} max="9999-12-31" placeholder="To"
+                                onChange={e => emit({ to_date: e.target.value })} />
+                        </Col>
+                        <Col md={2}>
+                            <Button variant="outline-primary" onClick={handleSearch}>
+                                <i className="bi bi-search me-1"></i>Search
+                            </Button>
+                        </Col>
                     </Row>
-                    <DataTable data={filtered} columns={[
+                    <DataTable data={items} searchable={false} showEntries={false} showInfo={false} pageSize={items.length ? items.length : 25} columns={[
                         { header: 'Date/Time', accessorKey: 'created_at', cell: ({ getValue }) => <span style={{ whiteSpace: 'nowrap' }}>{getValue()}</span> },
                         { header: 'User', id: 'user_display', cell: ({ row }) => {
                             const u = row.original.user
@@ -80,7 +102,30 @@ export default function Index({ logs }) {
                                 <i className="bi bi-eye"></i>
                             </Button>
                         ) },
-                    ]} pageSize={15} />
+                    ]} pageSizeOptions={[25, 50, 100]} exportFilename="audit_log" />
+
+                    {total > 0 && (
+                        <div className="dt-bottom mt-2">
+                            <div className="dataTables_info">
+                                Showing {from} to {to} of {total} entries
+                            </div>
+                            <Pagination size="sm" className="mb-0 dataTables_paginate">
+                                <Pagination.First onClick={() => pageLink(links[0]?.url)} disabled={!links[0]?.url} aria-label="First page" />
+                                <Pagination.Prev onClick={() => pageLink(links[1]?.url)} disabled={!links[1]?.url} aria-label="Previous page" />
+                                {links.slice(2, -2).map((link, i) =>
+                                    link.url !== null ? (
+                                        <Pagination.Item key={i} active={link.active} onClick={() => pageLink(link.url)}>
+                                            {link.label}
+                                        </Pagination.Item>
+                                    ) : (
+                                        <Pagination.Ellipsis key={i} disabled />
+                                    )
+                                )}
+                                <Pagination.Next onClick={() => pageLink(links[links.length - 2]?.url)} disabled={!links[links.length - 2]?.url} aria-label="Next page" />
+                                <Pagination.Last onClick={() => pageLink(links[links.length - 1]?.url)} disabled={!links[links.length - 1]?.url} aria-label="Last page" />
+                            </Pagination>
+                        </div>
+                    )}
                 </Card.Body>
             </Card>
 

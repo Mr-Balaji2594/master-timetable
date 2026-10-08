@@ -52,15 +52,6 @@ class TimetableController extends Controller
                 'principal_approver' => $s->principalApprover ? ['id' => $s->principalApprover->id, 'name' => $s->principalApprover->name] : null,
             ]);
 
-        $classes = SchoolClass::with('department')
-            ->when($isHodScoped, $deptScope)
-            ->orderBy('name')
-            ->get(['id', 'name', 'department_id', 'year'])
-            ->map(fn($c) => [
-                'id' => $c->id,
-                'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
-            ]);
-
         $allClasses = SchoolClass::with('department')
             ->orderBy('name')
             ->get(['id', 'name', 'department_id', 'year'])
@@ -70,6 +61,17 @@ class TimetableController extends Controller
                 'department' => $c->department?->name,
                 'dept_code' => $c->department?->code,
             ]);
+
+        $classes = $isHodScoped
+            ? SchoolClass::with('department')
+                ->where('department_id', $user->department_id)
+                ->orderBy('name')
+                ->get(['id', 'name', 'department_id', 'year'])
+                ->map(fn($c) => [
+                    'id' => $c->id,
+                    'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
+                ])
+            : $allClasses->map(fn($c) => ['id' => $c['id'], 'label' => $c['label']]);
 
         $employees = Employee::with('department:id,name,code')
             ->where('is_active', true)
@@ -101,6 +103,7 @@ class TimetableController extends Controller
             $data['employee_id'] = $user->id;
             $data['status'] = 'pending_hod';
         } else {
+            $this->ensureEmployeeInScope($user, $data['employee_id']);
             $data['status'] = 'approved';
         }
 
@@ -119,6 +122,7 @@ class TimetableController extends Controller
             $data['employee_id'] = $user->id;
             $data['status'] = $slot->status === 'rejected' ? 'pending_hod' : $slot->status;
         } else {
+            $this->ensureEmployeeInScope($user, $data['employee_id']);
             $data['status'] = $slot->status ?: 'approved';
         }
 
@@ -147,7 +151,7 @@ class TimetableController extends Controller
     {
         $user = Auth::user();
         if (!$user->isHOD() && !$user->isAdmin() && !$user->isPrincipal()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         if ($slot->status !== 'pending_hod') {
@@ -176,11 +180,15 @@ class TimetableController extends Controller
     {
         $user = Auth::user();
         if (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
         }
 
         if (!in_array($slot->status, ['pending_hod', 'pending_principal'])) {
             return redirect()->back()->with('error', 'Slot cannot be approved at this stage');
+        }
+
+        if ((int) $slot->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot approve your own timetable slot');
         }
 
         $this->updateGroupStatus($slot, 'approved', [
@@ -205,7 +213,11 @@ class TimetableController extends Controller
                 return redirect()->back()->with('error', 'You can only reject slots from your department');
             }
         } elseif (!$user->isPrincipal() && !$user->isAdmin()) {
-            return redirect()->back()->with('error', 'Unauthorized');
+            abort(403, 'Unauthorized');
+        }
+
+        if ((int) $slot->employee_id === (int) $user->id) {
+            return redirect()->back()->with('error', 'You cannot reject your own timetable slot');
         }
 
         if (in_array($slot->status, ['approved', 'rejected'])) {
@@ -234,6 +246,10 @@ class TimetableController extends Controller
         if (!$user->isAdmin() && !$user->isHOD() && !$user->isPrincipal() && !$user->isVicePrincipal()) {
             abort(403, 'Unauthorized');
         }
+
+        if ($user->isHOD() && (int) $slot->employee?->department_id !== (int) $user->department_id) {
+            abort(403, 'You can only manage slots from your department');
+        }
     }
 
     private function authorizeDelete(TimetableSlot $slot, $user): void
@@ -251,6 +267,10 @@ class TimetableController extends Controller
         if (!$user->isAdmin() && !$user->isHOD() && !$user->isPrincipal() && !$user->isVicePrincipal()) {
             abort(403, 'Unauthorized');
         }
+
+        if ($user->isHOD() && (int) $slot->employee?->department_id !== (int) $user->department_id) {
+            abort(403, 'You can only manage slots from your department');
+        }
     }
 
     private function updateGroupStatus(TimetableSlot $slot, string $status, array $extra = []): void
@@ -258,6 +278,22 @@ class TimetableController extends Controller
         $groupId = $slot->combined_group_id ?? $slot->id;
         TimetableSlot::where('combined_group_id', $groupId)->orWhere('id', $groupId)
             ->update(array_merge(['status' => $status], $extra));
+    }
+
+    /**
+     * A HOD may only assign work to staff inside their own department.
+     */
+    private function ensureEmployeeInScope($user, int $employeeId): void
+    {
+        if (! $user->isHOD()) {
+            return;
+        }
+
+        $employee = Employee::find($employeeId);
+
+        if ($employee === null || (int) $employee->department_id !== (int) $user->department_id) {
+            abort(403, 'You can only assign slots to staff in your department');
+        }
     }
 
     private function validateRequest(): array

@@ -6,42 +6,108 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Request;
 
 const LOGIN_LOCKOUT_MINUTES = 15;
+// Failures tolerated from a single IP for one account before that
+// (account, IP) pair is locked out.
 const MAX_FAILED_ATTEMPTS = 5;
+// Failures tolerated for one account from ALL addresses. Only trips under a
+// distributed brute-force attempt, so a third party cannot trivially lock a
+// colleague out by sending five wrong passwords.
+const MAX_GLOBAL_FAILED_ATTEMPTS = 50;
+
+/**
+ * Escape LIKE metacharacters so a search string cannot turn into a
+ * wildcard pattern (e.g. "%%%" forcing a full scan).
+ */
+function like_escape(string $value): string
+{
+    return addcslashes($value, '%_\\');
+}
+
+/**
+ * Read a scalar query/filter parameter. Arrays (`?emp_id[]=x`) are rejected
+ * rather than being stringified to "Array" downstream.
+ */
+function scalar_input(string $key, ?string $default = null): ?string
+{
+    $value = request()->input($key, $default);
+
+    return is_string($value) ? $value : $default;
+}
 
 function audit_log(string $action, string $details = ''): void
 {
+    static $registered = false;
+
+    if (!isset($GLOBALS['__audit_log_buffer'])) {
+        $GLOBALS['__audit_log_buffer'] = [];
+    }
+
     $user = Auth::user();
-    AuditLog::create([
+    $GLOBALS['__audit_log_buffer'][] = [
         'user_id' => $user?->id ?? 0,
         'emp_id' => $user?->emp_id ?? '',
         'action' => $action,
         'details' => substr($details, 0, 500),
         'ip_address' => Request::ip(),
         'user_agent' => substr((string) Request::userAgent(), 0, 255),
-    ]);
+    ];
+
+    if (!$registered) {
+        $registered = true;
+        register_shutdown_function('audit_log_flush');
+    }
+}
+
+function audit_log_flush(): void
+{
+    $rows = $GLOBALS['__audit_log_buffer'] ?? [];
+
+    if (empty($rows)) {
+        return;
+    }
+
+    $GLOBALS['__audit_log_buffer'] = [];
+
+    try {
+        AuditLog::insert($rows);
+    } catch (\Throwable $e) {
+        // Audit logging must never break the response.
+    }
 }
 
 function check_login_attempts(string $emp_id): bool
 {
-    return failed_login_attempts_in_window($emp_id) < MAX_FAILED_ATTEMPTS;
+    if (failed_login_attempts_in_window($emp_id, Request::ip()) >= MAX_FAILED_ATTEMPTS) {
+        return false;
+    }
+
+    return failed_login_attempts_global_in_window($emp_id) < MAX_GLOBAL_FAILED_ATTEMPTS;
 }
 
-function failed_login_attempts_in_window(string $emp_id): int
+function failed_login_attempts_in_window(string $emp_id, ?string $ip = null): int
 {
     $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
 
     return LoginAttempt::where('emp_id', $emp_id)
         ->where('attempted_at', '>', $cutoff)
         ->where('success', false)
+        ->when($ip !== null, fn ($q) => $q->where('ip_address', $ip))
         ->count();
 }
 
-function login_lockout_remaining_seconds(string $emp_id): int
+function failed_login_attempts_global_in_window(string $emp_id): int
+{
+    return failed_login_attempts_in_window($emp_id, null);
+}
+
+function lockout_remaining_for(string $emp_id, ?string $ip): int
 {
     $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
+
     $latest = LoginAttempt::where('emp_id', $emp_id)
         ->where('attempted_at', '>', $cutoff)
         ->where('success', false)
+        ->when($ip !== null, fn ($q) => $q->where('ip_address', $ip))
         ->orderByDesc('attempted_at')
         ->first();
 
@@ -52,14 +118,43 @@ function login_lockout_remaining_seconds(string $emp_id): int
     return max(0, (int) $latest->attempted_at->addMinutes(LOGIN_LOCKOUT_MINUTES)->diffInSeconds(now()));
 }
 
-function generate_temp_password(int $length = 10): string
+function login_lockout_remaining_seconds(string $emp_id): int
+{
+    $ip = Request::ip();
+
+    $scoped = failed_login_attempts_in_window($emp_id, $ip) >= MAX_FAILED_ATTEMPTS
+        ? lockout_remaining_for($emp_id, $ip)
+        : 0;
+
+    $global = failed_login_attempts_global_in_window($emp_id) >= MAX_GLOBAL_FAILED_ATTEMPTS
+        ? lockout_remaining_for($emp_id, null)
+        : 0;
+
+    return max($scoped, $global);
+}
+
+function secure_shuffle(string $value): string
+{
+    $chars = str_split($value);
+
+    for ($i = count($chars) - 1; $i > 0; $i--) {
+        $j = random_int(0, $i);
+        [$chars[$i], $chars[$j]] = [$chars[$j], $chars[$i]];
+    }
+
+    return implode('', $chars);
+}
+
+function generate_temp_password(int $length = 16): string
 {
     $upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
     $lower = 'abcdefghjkmnpqrstuvwxyz';
     $digits = '23456789';
     $symbols = '!@#$%';
 
-    $chars = str_shuffle($upper) . str_shuffle($lower) . str_shuffle($digits) . $symbols;
+    // str_shuffle() is Mersenne-Twister, not a CSPRNG - the ordering of a
+    // password must be unpredictable, so shuffle with random_int instead.
+    $chars = secure_shuffle($upper) . secure_shuffle($lower) . secure_shuffle($digits) . $symbols;
     $password = '';
     $password .= $upper[random_int(0, strlen($upper) - 1)];
     $password .= $lower[random_int(0, strlen($lower) - 1)];
@@ -70,7 +165,7 @@ function generate_temp_password(int $length = 10): string
         $password .= $chars[random_int(0, strlen($chars) - 1)];
     }
 
-    return str_shuffle($password);
+    return secure_shuffle($password);
 }
 
 function record_login_attempt(string $emp_id, bool $success): void
