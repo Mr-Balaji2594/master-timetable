@@ -18,11 +18,28 @@ class TimetableController extends Controller
         $isScoped = !$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal();
         $isHodScoped = $isScoped || $user->isHOD();
 
-        $deptScope = fn($q) => $q->where('department_id', $user->department_id);
+        $deptEmployeeIds = ($isHodScoped && !$user->isStaff())
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
 
-        $slots = TimetableSlot::with(['class.department', 'subject', 'employee.department', 'hodApprover', 'principalApprover'])
+        $slots = TimetableSlot::select([
+                'id', 'class_id', 'subject_id', 'employee_id',
+                'day_of_week', 'period_no', 'semester', 'room_no',
+                'combined_group_id', 'status',
+                'hod_approved_by', 'hod_approved_at',
+                'principal_approved_by', 'principal_approved_at',
+            ])
+            ->with([
+                'class:id,name,department_id,year',
+                'class.department:id,name,code',
+                'subject:id,name,code',
+                'employee:id,emp_id,name',
+                'hodApprover:id,name',
+                'principalApprover:id,name',
+            ])
             ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
-            ->when($isHodScoped && !$user->isStaff(), fn($q) => $q->whereHas('employee', $deptScope))
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
+            ->forActiveSemester()
             ->when(request('employee_id'), fn($q, $v) => $q->where('employee_id', $v))
             ->when(request('class_id'), fn($q, $v) => $q->where('class_id', $v))
             ->when(request('day_of_week'), fn($q, $v) => $q->where('day_of_week', $v))
@@ -52,26 +69,24 @@ class TimetableController extends Controller
                 'principal_approver' => $s->principalApprover ? ['id' => $s->principalApprover->id, 'name' => $s->principalApprover->name] : null,
             ]);
 
-        $allClasses = SchoolClass::with('department')
+        $rawClasses = SchoolClass::with('department:id,name,code')
             ->orderBy('name')
-            ->get(['id', 'name', 'department_id', 'year'])
-            ->map(fn($c) => [
-                'id' => $c->id,
-                'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
-                'department' => $c->department?->name,
-                'dept_code' => $c->department?->code,
-            ]);
+            ->get(['id', 'name', 'department_id', 'year']);
 
-        $classes = $isHodScoped
-            ? SchoolClass::with('department')
-                ->where('department_id', $user->department_id)
-                ->orderBy('name')
-                ->get(['id', 'name', 'department_id', 'year'])
-                ->map(fn($c) => [
-                    'id' => $c->id,
-                    'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
-                ])
-            : $allClasses->map(fn($c) => ['id' => $c['id'], 'label' => $c['label']]);
+        $allClasses = $rawClasses->map(fn($c) => [
+            'id' => $c->id,
+            'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
+            'department' => $c->department?->name,
+            'dept_code' => $c->department?->code,
+        ]);
+
+        $classes = ($isHodScoped
+            ? $rawClasses->where('department_id', $user->department_id)->values()
+            : $rawClasses
+        )->map(fn($c) => [
+            'id' => $c->id,
+            'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
+        ]);
 
         $employees = Employee::with('department:id,name,code')
             ->where('is_active', true)
@@ -303,7 +318,7 @@ class TimetableController extends Controller
             'subject_id' => 'required|integer|exists:subjects,id',
             'employee_id' => 'required|integer|exists:employees,id',
             'day_of_week' => 'required|integer|between:1,6',
-            'period_no' => 'required|integer|min:1|max:5',
+            'period_no' => 'required|integer|min:1|max:6',
             'semester' => 'nullable|string|max:10',
             'room_no' => 'nullable|string|max:20',
             'combined_classes' => 'nullable|array|max:10',
@@ -322,12 +337,13 @@ class TimetableController extends Controller
             ])->withInput();
         }
 
-        $conflict = $this->findConflicts($classIds, $data['employee_id'], $data['day_of_week'], $data['period_no']);
+        $semester = ! empty($data['semester']) ? $data['semester'] : setting('academic_semester', 'Odd');
+
+        $conflict = $this->findConflicts($classIds, $data['employee_id'], $data['day_of_week'], $data['period_no'], null, $semester);
         if ($conflict) {
             return redirect()->back()->withErrors($conflict)->withInput();
         }
 
-        $semester = $data['semester'] ?? null;
         $roomNo = $data['room_no'] ?? null;
         $status = $data['status'] ?? 'approved';
 
@@ -372,9 +388,11 @@ class TimetableController extends Controller
         return redirect()->back()->with('success', $message);
     }
 
-    private function findConflicts(array $classIds, int $employeeId, int $day, int $period, ?int $excludeSlotId = null): ?array
+    private function findConflicts(array $classIds, int $employeeId, int $day, int $period, ?int $excludeSlotId = null, ?string $semester = null): ?array
     {
-        $query = TimetableSlot::where('day_of_week', $day)->where('period_no', $period);
+        $query = TimetableSlot::where('day_of_week', $day)
+            ->where('period_no', $period)
+            ->forActiveSemester($semester);
 
         if ($excludeSlotId) {
             $query->where(function ($q) use ($excludeSlotId) {

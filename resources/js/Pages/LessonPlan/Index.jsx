@@ -61,12 +61,21 @@ const periodLabel = (p) => {
     return start || '-'
 }
 
-export default function Index({ plans, classes, subjects, employees }) {
-    const { auth, flash } = usePage().props
+export default function Index({ plans, classes, subjects, myClasses, mySubjects, myTimetable, academicDays }) {
+    const { auth, flash, settings } = usePage().props
     const user = auth?.user
     const isHod = user?.role === 'hod'
     const isPrincipalAdmin = ['principal', 'admin', 'super_admin'].includes(user?.role)
     const isApprover = isHod || isPrincipalAdmin
+    const windowEnabled = settings?.lesson_plan_entry_window_enabled ?? true
+    const windowDays = Math.max(1, Number(settings?.lesson_plan_entry_window_days ?? 3))
+    const canEnterOldDates = ['admin', 'super_admin'].includes(user?.role) || !windowEnabled
+    const minPlanDate = (() => {
+        if (canEnterOldDates) return undefined
+        const d = new Date()
+        d.setDate(d.getDate() - (windowDays - 1))
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    })()
     const [show, setShow] = useState(false)
     const [showDetail, setShowDetail] = useState(false)
     const [detail, setDetail] = useState(null)
@@ -76,17 +85,70 @@ export default function Index({ plans, classes, subjects, employees }) {
     const [combined, setCombined] = useState([])
     const [addPick, setAddPick] = useState('')
 
-    const defaults = { plan_date: today(), class_id: '', subject_id: '', day: '', period: '', period_to: '', semester: '', topic: '', unit: '', description: '', employee_id: String(user.id) }
+    const defaults = { plan_date: today(), class_id: '', subject_id: '', day: '', period: '', period_to: '', semester: settings?.academic_semester || '', topic: '', unit: '', description: '', employee_id: String(user.id) }
     const { control, handleSubmit, reset, setError, setValue, watch, formState: { errors } } = useForm({
         resolver: zodResolver(schema), defaultValues: defaults
     })
 
     const watchPeriod = watch('period')
     const watchPeriodTo = watch('period_to')
+    const watchPlanDate = watch('plan_date')
+    const watchDay = watch('day')
     const combinedPeriod = !!watchPeriodTo
     const periodToOptions = romanNumerals
         .map((r, i) => ({ value: String(i + 1), label: r }))
         .filter(o => Number(o.value) > (Number(watchPeriod) || 0))
+
+    // Day comes from the academic calendar's day order for the selected date.
+    useEffect(() => {
+        if (!watchPlanDate) return
+        const dayOrder = academicDays?.[watchPlanDate]
+        if (dayOrder) setValue('day', String(dayOrder), { shouldValidate: false })
+    }, [watchPlanDate, academicDays])
+
+    // Period options are limited to the periods the teacher actually teaches
+    // on the selected day (from their own timetable).
+    const dayPeriodOptions = useMemo(() => {
+        if (!watchDay) return periodOptions
+        const periods = [...new Set(
+            (myTimetable || [])
+                .filter(s => String(s.day) === String(watchDay))
+                .map(s => Number(s.period))
+                .filter(p => p >= 1)
+        )].sort((a, b) => a - b)
+
+        if (periods.length === 0) return periodOptions
+        return periods.map(p => ({ value: String(p), label: romanNumerals[p - 1] || String(p) }))
+    }, [watchDay, myTimetable])
+
+    // Select the first scheduled period for the day when none is chosen yet
+    // (or the current one is not in the teacher's timetable for that day).
+    useEffect(() => {
+        if (!watchDay) return
+        const periods = [...new Set(
+            (myTimetable || [])
+                .filter(s => String(s.day) === String(watchDay))
+                .map(s => Number(s.period))
+        )].sort((a, b) => a - b)
+        if (periods.length === 0) return
+        const current = String(watchPeriod || '')
+        if (!current || !periods.map(String).includes(current)) {
+            setValue('period', String(periods[0]), { shouldValidate: false })
+        }
+    }, [watchDay, myTimetable])
+
+    // Auto-fill Class/Subject (and semester) from the timetable slot that
+    // matches the selected day + period.
+    useEffect(() => {
+        if (!watchDay || !watchPeriod) return
+        const slot = (myTimetable || []).find(
+            s => String(s.day) === String(watchDay) && String(s.period) === String(watchPeriod)
+        )
+        if (!slot) return
+        setValue('class_id', String(slot.class_id), { shouldValidate: false })
+        setValue('subject_id', String(slot.subject_id), { shouldValidate: false })
+        if (slot.semester) setValue('semester', slot.semester, { shouldValidate: false })
+    }, [watchDay, watchPeriod, myTimetable])
 
     const watchClass = watch('class_id')
     const combinedClassIds = combined.map(c => String(c))
@@ -370,11 +432,11 @@ export default function Index({ plans, classes, subjects, employees }) {
                     <Modal.Body>
                         <FormErrors />
                         <Row>
-                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} /></Col>
+                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} min={minPlanDate} /></Col>
                             <Col md={4}><Select2Field name="day" label="Day" control={control} errors={errors}
                                 options={dayOptions} isClearable={true} /></Col>
                             <Col md={4}><Select2Field name="period" label="Period" control={control} errors={errors}
-                                options={periodOptions} isClearable={true} /></Col>
+                                options={dayPeriodOptions} isClearable={true} /></Col>
                         </Row>
                         {combinedPeriod && (
                             <Row>
@@ -393,11 +455,11 @@ export default function Index({ plans, classes, subjects, employees }) {
                         </div>
                         <Row>
                             <Col md={4}><Select2Field name="class_id" label="Class" control={control} errors={errors}
-                                options={classes?.map(c => ({ value: c.id, label: `${c.name} - ${c.department?.name} - ${c.year}` }))} isClearable={false} /></Col>
+                                options={(myClasses || classes)?.map(c => ({ value: c.id, label: `${c.name} - ${c.department?.name} - ${c.year}` }))} isClearable={false} /></Col>
                             <Col md={4}><Select2Field name="subject_id" label="Subject" control={control} errors={errors}
                                 options={(() => {
                                     const groups = {}
-                                    subjects?.forEach(s => {
+                                    ;(mySubjects || subjects)?.forEach(s => {
                                         const dept = s.department?.name || 'Other'
                                         if (!groups[dept]) groups[dept] = { label: dept, options: [] }
                                         groups[dept].options.push({ value: s.id, label: s.name })

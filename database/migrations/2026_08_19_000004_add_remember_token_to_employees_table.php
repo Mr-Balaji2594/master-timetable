@@ -9,7 +9,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('employees', function (Blueprint $table) {
-            $table->string('remember_token', 100)->nullable()->after('password');
+            if (!Schema::hasColumn('employees', 'remember_token')) {
+                $table->string('remember_token', 100)->nullable()->after('password');
+            }
         });
     }
 

@@ -22,7 +22,8 @@ class EarnedLeaveController extends Controller
             abort(403, 'Unauthorized');
         }
 
-        $employees = Employee::with('department')
+        $employees = Employee::select(['id', 'emp_id', 'name', 'department_id', 'earned_leave_limit', 'earned_leave_availed'])
+            ->with('department:id,name')
             ->whereIn('role', ['staff', 'hod'])
             ->where('is_active', true)
             ->orderBy('name')
@@ -46,7 +47,8 @@ class EarnedLeaveController extends Controller
             $this->walkStreaks($punchByEmployee[$e->id] ?? [], $leaveSetByEmployee[$e->id] ?? [])
         ));
 
-        $recentCredits = EarnedLeaveCredit::with('employee')
+        $recentCredits = EarnedLeaveCredit::select(['id', 'employee_id', 'credit_date', 'consecutive_days'])
+            ->with('employee:id,emp_id,name')
             ->orderByDesc('credit_date')
             ->take(20)
             ->get()
@@ -128,8 +130,13 @@ class EarnedLeaveController extends Controller
                     'check_in' => $checkIn ?: null,
                     'check_out' => $checkOut ?: null,
                 ];
-            } catch (\Exception $e) {
-                $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
+            } catch (\Throwable $e) {
+                if ($e instanceof \InvalidArgumentException) {
+                    $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
+                } else {
+                    report($e);
+                    $errors[] = 'Row ' . $line . ': Could not process this row.';
+                }
             }
         }
         fclose($handle);

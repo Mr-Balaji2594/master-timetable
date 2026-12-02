@@ -2,11 +2,14 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicCalendar;
 use App\Models\Employee;
 use App\Models\LessonPlan;
 use App\Models\SchoolClass;
 use App\Models\Subject;
+use App\Models\TimetableSlot;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
@@ -16,12 +19,32 @@ class LessonPlanController extends Controller
     {
         $user = Auth::user();
 
-        $plans = LessonPlan::with(['employee', 'class.department', 'subject.department', 'hodApprover', 'principalApprover', 'combinedClasses.department'])
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
+
+        $plans = LessonPlan::select([
+                'id', 'employee_id', 'class_id', 'subject_id',
+                'day', 'period', 'period_to', 'semester', 'topic', 'description',
+                'unit', 'plan_date', 'status',
+                'hod_approved_by', 'hod_approved_at',
+                'principal_approved_by', 'principal_approved_at',
+            ])
+            ->with([
+                'employee:id,emp_id,name',
+                'class:id,name,department_id,year',
+                'class.department:id,name',
+                'subject:id,name,code',
+                'hodApprover:id,name',
+                'principalApprover:id,name',
+                'combinedClasses:id,name,department_id,year',
+                'combinedClasses.department:id,name',
+            ])
             ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user) {
+            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
                 $q->where('employee_id', $user->id)
-                    ->orWhere(function ($w) use ($user) {
-                        $w->whereHas('employee', fn($e) => $e->where('department_id', $user->department_id))
+                    ->orWhere(function ($w) use ($deptEmployeeIds) {
+                        $w->whereIn('employee_id', $deptEmployeeIds)
                             ->where(fn($s) => $s->whereNull('status')->orWhere('status', 'pending_hod'));
                     });
             }))
@@ -29,6 +52,7 @@ class LessonPlanController extends Controller
                 $q->where('employee_id', $user->id)
                     ->orWhere('status', 'pending_principal');
             }))
+            ->forActiveSemester()
             ->orderByDesc('plan_date')
             ->limit(500)
             ->get()
@@ -63,15 +87,66 @@ class LessonPlanController extends Controller
                 'principal_approver' => $p->principalApprover ? ['id' => $p->principalApprover->id, 'name' => $p->principalApprover->name] : null,
             ]);
 
-        $classes = SchoolClass::with('department')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
-        $subjects = Subject::with('department')->orderBy('name')->get(['id', 'name', 'code', 'department_id']);
-        $employees = Employee::where('is_active', true)->orderBy('name')->get(['id', 'emp_id', 'name']);
+        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
+        $subjects = Subject::with('department:id,name')->orderBy('name')->get(['id', 'name', 'code', 'department_id']);
+
+        // The logged-in teacher's own timetable, used to auto-fill Period,
+        // Class and Subject for the selected day.
+        $myTimetable = TimetableSlot::query()
+            ->where('employee_id', $user->id)
+            ->forActiveSemester()
+            ->orderBy('day_of_week')
+            ->orderBy('period_no')
+            ->get(['day_of_week', 'period_no', 'class_id', 'subject_id', 'semester'])
+            ->map(fn($s) => [
+                'day' => (int) $s->day_of_week,
+                'period' => (int) $s->period_no,
+                'class_id' => $s->class_id,
+                'subject_id' => $s->subject_id,
+                'semester' => $s->semester,
+            ])
+            ->values();
+
+        // "My subjects": staff/HOD may only plan for subjects assigned to them
+        // (falling back to their department when nothing is assigned yet).
+        // Management keeps the full catalogue.
+        $isPrivileged = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+
+        if ($isPrivileged) {
+            $myClasses = $classes;
+            $mySubjects = $subjects;
+        } else {
+            $mySubjectIds = $user->subjects()->pluck('subjects.id');
+
+            if ($mySubjectIds->isEmpty()) {
+                $mySubjectIds = $subjects->where('department_id', $user->department_id)->pluck('id');
+            }
+
+            $mySubjectIds = $mySubjectIds->unique();
+            $myClassIds = $myTimetable->pluck('class_id')->filter()->unique();
+
+            $myClasses = $classes->whereIn('id', $myClassIds)->values();
+            $mySubjects = $subjects->whereIn('id', $mySubjectIds)->values();
+
+            if ($myClasses->isEmpty()) {
+                $myClasses = $classes;
+            }
+
+            if ($mySubjects->isEmpty()) {
+                $mySubjects = $subjects;
+            }
+        }
+
+        $academicDays = AcademicCalendar::workingDayMap();
 
         return Inertia::render('LessonPlan/Index', [
             'plans' => $plans,
             'classes' => $classes,
             'subjects' => $subjects,
-            'employees' => $employees,
+            'myClasses' => $myClasses,
+            'mySubjects' => $mySubjects,
+            'myTimetable' => $myTimetable,
+            'academicDays' => $academicDays,
         ]);
     }
 
@@ -80,7 +155,9 @@ class LessonPlanController extends Controller
         $user = Auth::user();
 
         $data = $this->validatedPlanData();
+        $this->assertPlanDateWithinEntryWindow($data['plan_date'], $user);
         $data['employee_id'] = $user->id;
+        $data['semester'] = ! empty($data['semester']) ? $data['semester'] : setting('academic_semester', 'Odd');
         $data['status'] = ($user->isHOD() || $user->isPrincipal()) ? 'pending_principal' : 'pending_hod';
 
         $plan = LessonPlan::create($data);
@@ -360,6 +437,27 @@ class LessonPlanController extends Controller
         }
 
         return $data;
+    }
+
+    /**
+     * Non-admin users may only enter a lesson plan within 3 days of its plan_date
+     * (plan date + next 2 days). After that only admin can enter it.
+     */
+    private function assertPlanDateWithinEntryWindow(string $planDate, $user): void
+    {
+        if ($user->isAdmin() || ! setting('lesson_plan_entry_window_enabled', true)) {
+            return;
+        }
+
+        $windowDays = max(1, (int) setting('lesson_plan_entry_window_days', 3));
+        $planDay = \Illuminate\Support\Carbon::parse($planDate)->startOfDay();
+        $cutoff = now()->startOfDay()->subDays($windowDays - 1);
+
+        if ($planDay->lt($cutoff)) {
+            throw ValidationException::withMessages([
+                'plan_date' => "Lesson plan can only be entered within {$windowDays} days of the plan date. Older dates require admin.",
+            ]);
+        }
     }
 
     private function applyCombinedClasses(LessonPlan $lessonPlan, array $data): void

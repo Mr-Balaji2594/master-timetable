@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 
 class Employee extends Authenticatable
 {
+    use HasFactory;
+
     /**
      * Ordered role hierarchy. Higher number == more authority.
      * Used to stop a lower-privileged actor from granting, changing or
@@ -24,12 +27,14 @@ class Employee extends Authenticatable
 
     protected $fillable = [
         'emp_id', 'department_id', 'name', 'designation', 'mode',
-        'email', 'phone',
+        'email', 'phone', 'photo_path', 'bio', 'research_interests', 'skills',
+        'qualifications', 'experience', 'publications',
         'total_leave_per_year', 'casual_leave_limit', 'medical_leave_limit',
         'onduty_leave_limit', 'early_permission_limit', 'late_permission_limit', 'deputation_limit',
         'casual_leave_availed', 'medical_leave_availed', 'onduty_leave_availed',
         'early_permission_availed', 'late_permission_availed', 'deputation_availed',
         'earned_leave_limit', 'earned_leave_availed',
+        'loss_of_pay_availed',
         'role', 'password', 'is_active', 'must_change_password',
     ];
 
@@ -55,6 +60,10 @@ class Employee extends Authenticatable
             'deputation_availed' => 'integer',
             'earned_leave_limit' => 'integer',
             'earned_leave_availed' => 'integer',
+            'loss_of_pay_availed' => 'decimal:1',
+            'qualifications' => 'array',
+            'experience' => 'array',
+            'publications' => 'array',
         ];
     }
 

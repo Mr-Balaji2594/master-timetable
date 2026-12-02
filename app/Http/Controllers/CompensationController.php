@@ -50,10 +50,24 @@ class CompensationController extends Controller
     {
         $user = Auth::user();
 
-        $compensations = Compensation::with(['originalEmployee', 'substituteEmployee', 'class', 'subject'])
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
+
+        $compensations = Compensation::select([
+                'id', 'original_employee_id', 'substitute_employee_id',
+                'class_id', 'subject_id', 'day_of_week', 'period_no',
+                'leave_date', 'compensation_date', 'compensation_period', 'status',
+            ])
+            ->with([
+                'originalEmployee:id,name',
+                'substituteEmployee:id,name',
+                'class:id,name',
+                'subject:id,name',
+            ])
             ->when($user->isStaff(), fn($q) => $q->where('original_employee_id', $user->id)->orWhere('substitute_employee_id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where(function($q) use ($user) {
-                $q->whereHas('originalEmployee', fn($q) => $q->where('department_id', $user->department_id))
+            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
+                $q->whereIn('original_employee_id', $deptEmployeeIds)
                   ->orWhere('substitute_employee_id', $user->id)
                   ->orWhere('original_employee_id', $user->id);
             }))
@@ -78,7 +92,7 @@ class CompensationController extends Controller
                 'subject' => $c->subject ? ['id' => $c->subject->id, 'name' => $c->subject->name] : null,
             ]);
 
-        $classes = SchoolClass::with('department')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
+        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
         $subjects = Subject::orderBy('name')->get(['id', 'name']);
         $employees = Employee::where('is_active', true)
             ->orderBy('name')
@@ -111,14 +125,6 @@ class CompensationController extends Controller
 
         if ($original === null) {
             abort(422, 'Unknown employee selected.');
-        }
-
-        if (! $this->isManager() && ! $user->isHOD()) {
-            abort(403, 'You are not allowed to allocate compensation.');
-        }
-
-        if ($user->isHOD() && (int) $original->department_id !== (int) $user->department_id) {
-            abort(403, 'You can only allocate compensation within your department.');
         }
 
         $substitutionId = $data['substitution_id'];

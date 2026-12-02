@@ -9,8 +9,12 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('employees', function (Blueprint $table) {
-            $table->integer('earned_leave_limit')->default(0)->after('deputation_limit');
-            $table->integer('earned_leave_availed')->default(0)->after('earned_leave_limit');
+            if (!Schema::hasColumn('employees', 'earned_leave_limit')) {
+                $table->integer('earned_leave_limit')->default(0)->after('deputation_limit');
+            }
+            if (!Schema::hasColumn('employees', 'earned_leave_availed')) {
+                $table->integer('earned_leave_availed')->default(0)->after('earned_leave_limit');
+            }
         });
     }
 

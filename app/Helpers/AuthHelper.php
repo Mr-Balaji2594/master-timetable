@@ -5,14 +5,37 @@ use App\Models\LoginAttempt;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Request;
 
-const LOGIN_LOCKOUT_MINUTES = 15;
+/**
+ * Read an application setting with a safe fallback.
+ */
+function setting(string $key, mixed $default = null): mixed
+{
+    try {
+        return app(\App\Services\SettingsService::class)->get($key, $default);
+    } catch (\Throwable) {
+        return $default;
+    }
+}
+
+function login_lockout_minutes(): int
+{
+    return max(1, (int) setting('login_lockout_minutes', 15));
+}
+
 // Failures tolerated from a single IP for one account before that
 // (account, IP) pair is locked out.
-const MAX_FAILED_ATTEMPTS = 5;
+function max_failed_login_attempts(): int
+{
+    return max(1, (int) setting('max_failed_login_attempts', 5));
+}
+
 // Failures tolerated for one account from ALL addresses. Only trips under a
 // distributed brute-force attempt, so a third party cannot trivially lock a
 // colleague out by sending five wrong passwords.
-const MAX_GLOBAL_FAILED_ATTEMPTS = 50;
+function max_global_failed_login_attempts(): int
+{
+    return max(1, (int) setting('max_global_failed_login_attempts', 50));
+}
 
 /**
  * Escape LIKE metacharacters so a search string cannot turn into a
@@ -77,16 +100,16 @@ function audit_log_flush(): void
 
 function check_login_attempts(string $emp_id): bool
 {
-    if (failed_login_attempts_in_window($emp_id, Request::ip()) >= MAX_FAILED_ATTEMPTS) {
+    if (failed_login_attempts_in_window($emp_id, Request::ip()) >= max_failed_login_attempts()) {
         return false;
     }
 
-    return failed_login_attempts_global_in_window($emp_id) < MAX_GLOBAL_FAILED_ATTEMPTS;
+    return failed_login_attempts_global_in_window($emp_id) < max_global_failed_login_attempts();
 }
 
 function failed_login_attempts_in_window(string $emp_id, ?string $ip = null): int
 {
-    $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
+    $cutoff = now()->subMinutes(login_lockout_minutes());
 
     return LoginAttempt::where('emp_id', $emp_id)
         ->where('attempted_at', '>', $cutoff)
@@ -102,7 +125,7 @@ function failed_login_attempts_global_in_window(string $emp_id): int
 
 function lockout_remaining_for(string $emp_id, ?string $ip): int
 {
-    $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
+    $cutoff = now()->subMinutes(login_lockout_minutes());
 
     $latest = LoginAttempt::where('emp_id', $emp_id)
         ->where('attempted_at', '>', $cutoff)
@@ -115,18 +138,18 @@ function lockout_remaining_for(string $emp_id, ?string $ip): int
         return 0;
     }
 
-    return max(0, (int) $latest->attempted_at->addMinutes(LOGIN_LOCKOUT_MINUTES)->diffInSeconds(now()));
+    return max(0, (int) $latest->attempted_at->addMinutes(login_lockout_minutes())->diffInSeconds(now()));
 }
 
 function login_lockout_remaining_seconds(string $emp_id): int
 {
     $ip = Request::ip();
 
-    $scoped = failed_login_attempts_in_window($emp_id, $ip) >= MAX_FAILED_ATTEMPTS
+    $scoped = failed_login_attempts_in_window($emp_id, $ip) >= max_failed_login_attempts()
         ? lockout_remaining_for($emp_id, $ip)
         : 0;
 
-    $global = failed_login_attempts_global_in_window($emp_id) >= MAX_GLOBAL_FAILED_ATTEMPTS
+    $global = failed_login_attempts_global_in_window($emp_id) >= max_global_failed_login_attempts()
         ? lockout_remaining_for($emp_id, null)
         : 0;
 

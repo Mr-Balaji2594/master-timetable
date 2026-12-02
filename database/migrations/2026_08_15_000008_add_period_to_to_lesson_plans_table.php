@@ -9,7 +9,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('lesson_plans', function (Blueprint $table) {
-            $table->tinyInteger('period_to')->nullable()->after('period');
+            if (!Schema::hasColumn('lesson_plans', 'period_to')) {
+                $table->tinyInteger('period_to')->nullable()->after('period');
+            }
         });
     }
 

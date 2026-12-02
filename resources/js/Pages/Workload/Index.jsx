@@ -129,6 +129,7 @@ export default function Index({ workloads, years, departments, subjects }) {
                 workloads={filteredWorkloads}
                 departmentName={deptName || (filteredWorkloads[0]?.department?.name)}
                 totalHours={totalHours}
+                institutionName={usePage().props.settings?.institution_name}
             />
         ).toBlob()
         const url = URL.createObjectURL(blob)

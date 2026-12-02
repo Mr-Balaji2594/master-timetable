@@ -19,13 +19,15 @@ const leaveTypes = [
     { key: 'late_permission', label: 'Late Permission', limitKey: 'late_permission_limit', availedKey: 'late_permission_availed' },
     { key: 'deputation', label: 'Deputation', limitKey: 'deputation_limit', availedKey: 'deputation_availed' },
     { key: 'earned', label: 'Earned (EL)', limitKey: 'earned_leave_limit', availedKey: 'earned_leave_availed' },
+    { key: 'loss_of_pay', label: 'LP (Loss of Pay)', limitKey: null, availedKey: 'loss_of_pay_availed' },
 ]
 
-const leaveDefaults = Object.fromEntries(leaveTypes.flatMap(lt => [[lt.limitKey, ''], [lt.availedKey, '']]))
-const leaveSchema = z.object(Object.fromEntries(leaveTypes.flatMap(lt => [
-    [lt.limitKey, z.union([z.string(), z.number()]).optional()],
-    [lt.availedKey, z.union([z.string(), z.number()]).optional()],
-])))
+const leaveDefaults = Object.fromEntries(leaveTypes.flatMap(lt => (lt.limitKey ? [[lt.limitKey, ''], [lt.availedKey, '']] : [[lt.availedKey, '']])))
+const leaveSchema = z.object(Object.fromEntries(leaveTypes.flatMap(lt => (
+    lt.limitKey
+        ? [[lt.limitKey, z.union([z.string(), z.number()]).optional()], [lt.availedKey, z.union([z.string(), z.number()]).optional()]]
+        : [[lt.availedKey, z.union([z.string(), z.number()]).optional()]]
+))))
 
 export default function Index({ employees }) {
     const { flash } = usePage().props
@@ -65,8 +67,15 @@ export default function Index({ employees }) {
                             id: lt.key,
                             enableSorting: false,
                             cell: ({ row }) => {
-                                const limit = row.original[lt.limitKey] || 0
+                                const limit = lt.limitKey ? (row.original[lt.limitKey] || 0) : null
                                 const availed = row.original[lt.availedKey] || 0
+                                if (limit === null) {
+                                    return (
+                                        <div className="text-center">
+                                            <small>{availed}</small>
+                                        </div>
+                                    )
+                                }
                                 const pct = limit > 0 ? (availed / limit) * 100 : 0
                                 return (
                                     <div className="text-center">
@@ -91,8 +100,8 @@ export default function Index({ employees }) {
                         <FormErrors />
                         {leaveTypes.map(lt => (
                             <Row key={lt.key} className="mb-2">
-                                <Col><FormField name={lt.limitKey} label={`${lt.label} Limit`} type="number" control={control} errors={errors} /></Col>
-                                <Col><FormField name={lt.availedKey} label="Availed" type="number" control={control} errors={errors} /></Col>
+                                {lt.limitKey && <Col><FormField name={lt.limitKey} label={`${lt.label} Limit`} type="number" control={control} errors={errors} /></Col>}
+                                <Col><FormField name={lt.availedKey} label={`${lt.label} Availed`} type="number" control={control} errors={errors} /></Col>
                             </Row>
                         ))}
                     </Modal.Body>

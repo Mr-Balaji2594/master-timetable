@@ -1,6 +1,25 @@
-import { createInertiaApp } from '@inertiajs/react'
+import { createInertiaApp, router } from '@inertiajs/react'
 import { createRoot } from 'react-dom/client'
+import { Buffer } from 'buffer'
 import TopLoader from './Components/TopLoader'
+import { showError } from './Helpers/sweetAlert'
+
+// @react-pdf/renderer expects Node globals in the browser
+if (typeof window.Buffer === 'undefined') window.Buffer = Buffer
+if (typeof window.global === 'undefined') window.global = window
+
+router.on('invalid', (event) => {
+    const status = event.detail.response?.status
+    if (status >= 500) {
+        event.preventDefault()
+        showError('Something went wrong. The administrator has been notified.')
+    }
+})
+
+router.on('exception', (event) => {
+    event.preventDefault()
+    showError('A network or server error occurred. Please try again.')
+})
 
 createInertiaApp({
     resolve: (name) => {

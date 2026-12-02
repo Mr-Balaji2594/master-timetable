@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\SettingsService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Inertia\Middleware;
@@ -24,9 +25,10 @@ class HandleInertiaRequests extends Middleware
             ...parent::share($request),
             'auth' => [
                 'user' => $request->user()
-                    ? $request->user()->only(['id', 'emp_id', 'name', 'role', 'is_active', 'must_change_password'])
+                    ? $request->user()->only(['id', 'emp_id', 'name', 'role', 'is_active', 'must_change_password', 'photo_path'])
                     : null,
             ],
+            'settings' => fn () => app(SettingsService::class)->frontend(),
             'flash' => [
                 'success' => fn () => $this->flash($request, 'success'),
                 'error' => fn () => $this->flash($request, 'error'),

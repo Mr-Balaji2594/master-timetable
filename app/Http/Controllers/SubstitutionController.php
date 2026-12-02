@@ -63,12 +63,31 @@ class SubstitutionController extends Controller
     {
         $user = Auth::user();
 
-        $substitutions = SubstitutionDuty::with(['originalEmployee', 'substituteEmployee', 'class', 'subject'])
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user) {
-                $q->whereHas('originalEmployee', fn($q) => $q->where('department_id', $user->department_id))
-                    ->orWhereHas('substituteEmployee', fn($q) => $q->where('department_id', $user->department_id));
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
+
+        $substitutions = SubstitutionDuty::select([
+                'id', 'original_employee_id', 'substitute_employee_id',
+                'class_id', 'subject_id', 'day_of_week', 'period_no',
+                'leave_date', 'status', 'compensated', 'compensation_hours',
+            ])
+            ->with([
+                'originalEmployee:id,name',
+                'substituteEmployee:id,name',
+                'class:id,name',
+                'subject:id,name',
+            ])
+            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
+                $q->whereIn('original_employee_id', $deptEmployeeIds)
+                    ->orWhereIn('substitute_employee_id', $deptEmployeeIds)
+                    ->orWhere('original_employee_id', $user->id)
+                    ->orWhere('substitute_employee_id', $user->id);
             }))
-            ->when($user->isStaff(), fn($q) => $q->where('substitute_employee_id', $user->id)->orWhere('original_employee_id', $user->id))
+            ->when($user->isStaff(), fn($q) => $q->where(function ($q) use ($user) {
+                $q->where('substitute_employee_id', $user->id)
+                    ->orWhere('original_employee_id', $user->id);
+            }))
             ->when(!$user->isAdmin(), fn($q) => $q->where('compensated', false))
             ->orderByDesc('leave_date')
             ->limit(500)
@@ -91,7 +110,7 @@ class SubstitutionController extends Controller
                 'subject' => $s->subject ? ['id' => $s->subject->id, 'name' => $s->subject->name] : null,
             ]);
 
-        $classes = SchoolClass::with('department')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
+        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
         $subjects = Subject::orderBy('name')->get(['id', 'name']);
 
         // Load all staff/HOD employees in one query; derive the dept-scoped list in PHP.

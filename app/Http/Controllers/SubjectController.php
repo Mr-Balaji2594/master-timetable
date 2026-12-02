@@ -19,7 +19,11 @@ class SubjectController extends Controller
     {
         $user = Auth::user();
 
-        $subjects = Subject::with('department')
+        $subjects = Subject::select([
+                'id', 'name', 'code', 'department_id', 'credits',
+                'lecture_hours_per_week', 'year', 'sem', 'sem_mode', 'is_common',
+            ])
+            ->with('department:id,name')
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
             ->get()

@@ -175,20 +175,11 @@ class ResourceBookingService
     }
 
     /**
-     * Get the period number from time range.
-     * This is a simplified mapping - adjust based on your college's period schedule.
-     *
-     * @param string $startTime
-     * @param string $endTime
-     * @return int
+     * Get the period number from a clock time using the configured schedule.
      */
     protected function getPeriodNumber(string $startTime, string $endTime): int
     {
-        // Default period mapping - 8 periods per day, 30 minutes each starting at 08:00
-        $startMinutes = Carbon::parse($startTime)->hour * 60 + Carbon::parse($startTime)->minute;
-        $period = floor($startMinutes / 30) - floor(8 * 60 / 30) + 1; // Start from period 1 at 08:00
-
-        return max(1, min(8, $period));
+        return app(TimetableScheduleService::class)->periodForTime($startTime);
     }
 
     /**

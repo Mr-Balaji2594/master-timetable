@@ -21,7 +21,7 @@ class LoginAttemptController extends Controller
         }
 
         $search = scalar_input('emp_id');
-        $cutoff = now()->subMinutes(LOGIN_LOCKOUT_MINUTES);
+        $cutoff = now()->subMinutes(login_lockout_minutes());
 
         $attempts = LoginAttempt::where('success', false)
             ->where('attempted_at', '>=', now()->subHours(24))
@@ -43,7 +43,7 @@ class LoginAttemptController extends Controller
                     'employee_name' => $employeeNames[$rows->first()->emp_id] ?? '—',
                     'recent_failures' => $recent->count(),
                     'total_failures' => $rows->count(),
-                    'locked' => $recent->count() >= MAX_FAILED_ATTEMPTS,
+                    'locked' => $recent->count() >= max_failed_login_attempts(),
                     'last_attempt' => $rows->max('attempted_at')->format('d/m/Y H:i:s'),
                 ];
             })

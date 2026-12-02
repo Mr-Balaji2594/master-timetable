@@ -35,6 +35,7 @@ class LeaveBalanceController extends Controller
                 'late_permission_availed' => $e->late_permission_availed,
                 'deputation_availed' => $e->deputation_availed,
                 'earned_leave_availed' => $e->earned_leave_availed,
+                'loss_of_pay_availed' => $e->loss_of_pay_availed,
             ]);
 
         return Inertia::render('LeaveBalance/Index', ['employees' => $employees]);
@@ -63,6 +64,7 @@ class LeaveBalanceController extends Controller
             'late_permission_availed' => 'nullable|numeric|min:0',
             'deputation_availed' => 'nullable|integer|min:0',
             'earned_leave_availed' => 'nullable|integer|min:0',
+            'loss_of_pay_availed' => 'nullable|numeric|min:0',
         ]);
 
         $employee->update($data);
@@ -86,6 +88,7 @@ class LeaveBalanceController extends Controller
             'late_permission_availed' => 0,
             'deputation_availed' => 0,
             'earned_leave_availed' => 0,
+            'loss_of_pay_availed' => 0,
         ]);
 
         audit_log('leave_balance_reset', 'Reset all leave balances for new year');

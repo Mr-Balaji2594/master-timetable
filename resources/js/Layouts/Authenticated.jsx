@@ -3,10 +3,16 @@ import { useEffect, useRef, useState } from "react";
 import Swal from "sweetalert2";
 import { toast } from "../Helpers/sweetAlert";
 
-const IDLE_TIMEOUT_MINUTES = 15;
-const WARNING_MINUTES_BEFORE = 1;
+const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
+const DEFAULT_WARNING_MINUTES_BEFORE = 1;
 
 function IdleTimeout() {
+    const { settings } = usePage().props;
+    const idleMinutes =
+        Number(settings?.idle_timeout_minutes) || DEFAULT_IDLE_TIMEOUT_MINUTES;
+    const warningMinutes =
+        Number(settings?.idle_warning_minutes) ||
+        DEFAULT_WARNING_MINUTES_BEFORE;
     const idleRef = useRef(null);
     const warnedRef = useRef(false);
 
@@ -14,21 +20,18 @@ function IdleTimeout() {
         const reset = () => {
             warnedRef.current = false;
             clearTimeout(idleRef.current);
-            idleRef.current = setTimeout(
-                onIdle,
-                IDLE_TIMEOUT_MINUTES * 60 * 1000,
-            );
+            idleRef.current = setTimeout(onIdle, idleMinutes * 60 * 1000);
         };
         const onIdle = () => {
             if (!warnedRef.current) {
                 warnedRef.current = true;
                 toast.fire({
                     icon: "warning",
-                    title: `You'll be logged out in ${WARNING_MINUTES_BEFORE} minute(s) due to inactivity.`,
+                    title: `You'll be logged out in ${warningMinutes} minute(s) due to inactivity.`,
                 });
                 idleRef.current = setTimeout(
                     logout,
-                    WARNING_MINUTES_BEFORE * 60 * 1000,
+                    warningMinutes * 60 * 1000,
                 );
             }
         };
@@ -61,7 +64,7 @@ function IdleTimeout() {
             clearTimeout(idleRef.current);
             events.forEach((ev) => window.removeEventListener(ev, reset));
         };
-    }, []);
+    }, [idleMinutes, warningMinutes]);
 
     return null;
 }
@@ -120,6 +123,18 @@ const navigation = [
         icon: "calendar-check",
         roles: ["admin", "super_admin"],
     },
+    {
+        name: "Settings",
+        href: "/settings",
+        icon: "sliders2",
+        roles: ["admin", "super_admin"],
+    },
+    {
+        name: "My Profile",
+        href: "/profile",
+        icon: "person-circle",
+        roles: ["any"],
+    },
     { section: "My Subjects", roles: ["staff"] },
     {
         name: "My Subjects",
@@ -177,7 +192,12 @@ const navigation = [
         icon: "arrow-left-right",
         roles: ["any"],
     },
-    { name: "Workload", href: "/workload", icon: "bar-chart", roles: ["admin", "principal", "hod"] },
+    {
+        name: "Workload",
+        href: "/workload",
+        icon: "bar-chart",
+        roles: ["admin", "principal", "hod"],
+    },
     {
         name: "Lesson Plan",
         href: "/lesson-plans",
@@ -296,7 +316,17 @@ export default function AuthenticatedLayout({ children }) {
     const url = usePage().url;
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [collapsed, setCollapsed] = useState(false);
+    const [pageBusy, setPageBusy] = useState(false);
     const user = auth?.user;
+
+    useEffect(() => {
+        const offStart = router.on("start", () => setPageBusy(true));
+        const offFinish = router.on("finish", () => setPageBusy(false));
+        return () => {
+            offStart();
+            offFinish();
+        };
+    }, []);
 
     const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
     const toggleCollapsed = () => setCollapsed(!collapsed);
@@ -331,11 +361,38 @@ export default function AuthenticatedLayout({ children }) {
                 onClick={toggleSidebar}
             ></div>
 
+            {pageBusy && (
+                <div
+                    className="position-fixed top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center"
+                    style={{
+                        background: "rgba(15, 23, 42, 0.35)",
+                        backdropFilter: "blur(2px)",
+                        zIndex: 2000,
+                    }}
+                >
+                    <div className="text-center">
+                        <div
+                            className="spinner-border text-light"
+                            style={{ width: "3rem", height: "3rem" }}
+                            role="status"
+                        >
+                            <span className="visually-hidden">Loading...</span>
+                        </div>
+                        <div className="mt-3 text-white fw-semibold small">
+                            Loading, please wait…
+                        </div>
+                    </div>
+                </div>
+            )}
+
             <div className={`sidebar ${sidebarOpen ? "open" : ""}`}>
                 <div className="sidebar-header">
                     <div className="brand">
                         <span className="brand-logo">
-                            <img src="/images/favicon.png" alt="Master Timetable Logo" />
+                            <img
+                                src="/images/favicon.png"
+                                alt="Master Timetable Logo"
+                            />
                         </span>
                         Master Timetable
                     </div>
@@ -383,14 +440,6 @@ export default function AuthenticatedLayout({ children }) {
                                 {roleLabel}
                             </div>
                         </div>
-                        {/* <a
-                            href="#"
-                            onClick={handleLogout}
-                            className="sidebar-profile-logout"
-                            title="Logout"
-                        >
-                            <i className="bi bi-box-arrow-right"></i>
-                        </a> */}
                     </div>
                 )}
             </div>
@@ -401,9 +450,13 @@ export default function AuthenticatedLayout({ children }) {
                         className="sidebar-collapse-btn"
                         onClick={toggleCollapsed}
                         aria-label="Toggle sidebar"
-                        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+                        title={
+                            collapsed ? "Expand sidebar" : "Collapse sidebar"
+                        }
                     >
-                        <i className={`bi bi-${collapsed ? "chevron-right" : "chevron-left"}`}></i>
+                        <i
+                            className={`bi bi-${collapsed ? "chevron-right" : "chevron-left"}`}
+                        ></i>
                     </button>
                     <h4>
                         <i

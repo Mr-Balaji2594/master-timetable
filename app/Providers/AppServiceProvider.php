@@ -2,9 +2,11 @@
 
 namespace App\Providers;
 
+use App\Services\SettingsService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
+use Throwable;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -16,6 +18,14 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Carbon::serializeUsing(fn (Carbon $date) => $date->format('d/m/Y'));
+
+        // Settings drive the application name and timezone. Guarded because
+        // the table does not exist yet during install/migrate or in tests.
+        try {
+            app(SettingsService::class)->applyToConfig();
+        } catch (Throwable) {
+            // Fall back to config defaults.
+        }
 
         if ($this->app->environment('production')) {
             URL::forceScheme('https');

@@ -19,7 +19,8 @@ const natureOptions = [
     { value: 'casual', label: 'Casual' }, { value: 'medical', label: 'Medical' },
     { value: 'onduty', label: 'On Duty' }, { value: 'early_permission', label: 'Early Permission' },
     { value: 'late_permission', label: 'Late Permission' }, { value: 'deputation', label: 'Deputation' },
-    { value: 'earned', label: 'Earned (EL)' }
+    { value: 'earned', label: 'Earned (EL)' },
+    { value: 'loss_of_pay', label: 'LP (Loss of Pay)' }
 ]
 
 const balanceKeys = {
@@ -30,6 +31,7 @@ const balanceKeys = {
     late_permission: { limitKey: 'late_permission_limit', availedKey: 'late_permission_availed' },
     deputation: { limitKey: 'deputation_limit', availedKey: 'deputation_availed' },
     earned: { limitKey: 'earned_leave_limit', availedKey: 'earned_leave_availed' },
+    loss_of_pay: { limitKey: null, availedKey: 'loss_of_pay_availed' },
 }
 
 const PERMISSION_NATURES = ['early_permission', 'late_permission']
@@ -41,16 +43,25 @@ const schema = z.object({
     due_date: z.string().optional(),
     nature: z.string().min(1, 'Nature is required'),
     days: z.string().min(1, 'Duration is required'),
-    reason: z.string().min(1, 'Reason is required'),
+    reason: z.string().optional(),
     half_day: z.boolean().optional(),
     start_time: z.string().optional(),
     due_time: z.string().optional(),
 }).superRefine((data, ctx) => {
+    if (data.nature !== 'loss_of_pay' && !data.reason) {
+        ctx.addIssue({ code: 'custom', message: 'Reason is required', path: ['reason'] })
+    }
     if (PERMISSION_NATURES.includes(data.nature)) {
         if (!data.start_time) ctx.addIssue({ code: 'custom', message: 'Start time is required', path: ['start_time'] })
         if (!data.due_time) ctx.addIssue({ code: 'custom', message: 'Due time is required', path: ['due_time'] })
         if (data.start_time && data.due_time && data.due_time <= data.start_time) {
             ctx.addIssue({ code: 'custom', message: 'Due time must be after start time', path: ['due_time'] })
+        }
+    } else {
+        if (!data.due_date) {
+            ctx.addIssue({ code: 'custom', message: 'Due date is required', path: ['due_date'] })
+        } else if (data.leave_date && data.due_date < data.leave_date) {
+            ctx.addIssue({ code: 'custom', message: 'Due date must be on or after leave date', path: ['due_date'] })
         }
     }
 })
@@ -72,6 +83,8 @@ export default function Index({ leaves, employees, leaveBalance }) {
     const [selected, setSelected] = useState(() => new Set())
 
     const isStaff = user?.role === 'staff'
+    const nowLocal = new Date()
+    const today = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`
     const isHod = user?.role === 'hod'
     const isPrincipalAdmin = ['principal', 'admin', 'super_admin'].includes(user?.role)
     const isApprover = isHod || isPrincipalAdmin
@@ -90,6 +103,16 @@ export default function Index({ leaves, employees, leaveBalance }) {
 
     const isPermission = PERMISSION_NATURES.includes(nature)
 
+    const visibleNatureOptions = natureOptions.filter((opt) => {
+        if (opt.value === 'casual' && leaveBalance && Number(leaveBalance.casual_leave_limit) === 0 && nature !== 'casual') {
+            return false
+        }
+        if (opt.value === 'medical' && leaveBalance && Number(leaveBalance.medical_leave_limit) === 0 && nature !== 'medical') {
+            return false
+        }
+        return true
+    })
+
     function calcHours(start, end) {
         if (!start || !end) return '0'
         const [sh, sm] = start.split(':').map(Number)
@@ -102,6 +125,9 @@ export default function Index({ leaves, employees, leaveBalance }) {
         if (isPermission) {
             setValue('days', calcHours(startTime, dueTime))
         } else if (halfDay) {
+            if (leaveDate && dueDate !== leaveDate) {
+                setValue('due_date', leaveDate)
+            }
             setValue('days', '0.5')
         } else {
             setValue('days', calcDays(leaveDate, dueDate))
@@ -114,15 +140,41 @@ export default function Index({ leaves, employees, leaveBalance }) {
         }
     }, [nature, halfDay, setValue])
 
-    const bk = balanceKeys[nature] || {}
-    const limit = bk.limitKey && leaveBalance ? (leaveBalance[bk.limitKey] ?? 0) : 0
-    const availed = bk.availedKey && leaveBalance ? (leaveBalance[bk.availedKey] ?? 0) : 0
-    const availableNum = Number(limit) - Number(availed)
-    const available = availableNum.toFixed(1).replace(/\.0$/, '')
-    const natureLabel = natureOptions.find(o => o.value === nature)?.label || nature
-    const noBalance = availableNum <= 0
+    useEffect(() => {
+        const casualHidden = leaveBalance && Number(leaveBalance.casual_leave_limit) === 0
+        const medicalHidden = leaveBalance && Number(leaveBalance.medical_leave_limit) === 0
+        if (casualHidden && nature === 'casual') {
+            setValue('nature', medicalHidden ? 'loss_of_pay' : 'medical')
+        }
+        if (medicalHidden && nature === 'medical') {
+            setValue('nature', casualHidden ? 'loss_of_pay' : 'casual')
+        }
+    }, [nature, leaveBalance, setValue])
 
-    const openApply = () => { reset(defaults); setEdit(null); setShow(true) }
+    const bk = balanceKeys[nature] || {}
+    const isLP = nature === 'loss_of_pay'
+    const limit = isLP ? null : (bk.limitKey && leaveBalance ? (leaveBalance[bk.limitKey] ?? 0) : 0)
+    const availed = bk.availedKey && leaveBalance ? (leaveBalance[bk.availedKey] ?? 0) : 0
+    const availableNum = isLP ? 1 : Number(limit) - Number(availed)
+    const available = isLP ? String(availed) : availableNum.toFixed(1).replace(/\.0$/, '')
+    const natureLabel = natureOptions.find(o => o.value === nature)?.label || nature
+    const noBalance = isLP ? false : availableNum <= 0
+
+    const openApply = () => {
+        const casualHidden = leaveBalance && Number(leaveBalance.casual_leave_limit) === 0
+        const medicalHidden = leaveBalance && Number(leaveBalance.medical_leave_limit) === 0
+        const visible = natureOptions.filter((opt) => {
+            if (opt.value === 'casual' && casualHidden) return false
+            if (opt.value === 'medical' && medicalHidden) return false
+            return true
+        })
+        const preferred = (casualHidden && medicalHidden && visible.some((o) => o.value === 'loss_of_pay'))
+            ? 'loss_of_pay'
+            : (visible[0]?.value || 'casual')
+        reset({ ...defaults, nature: preferred })
+        setEdit(null)
+        setShow(true)
+    }
 
     const openEdit = (l) => {
         reset({
@@ -133,7 +185,7 @@ export default function Index({ leaves, employees, leaveBalance }) {
             start_time: l.start_time ? l.start_time.slice(0, 5) : '',
             due_time: l.due_time ? l.due_time.slice(0, 5) : '',
             nature: l.nature || 'casual',
-            days: l.days || '1',
+            days: String(l.days ?? '1'),
             half_day: HALF_DAY_NATURES.includes(l.nature) && Number(l.days) === 0.5,
             reason: l.reason || '',
         })
@@ -144,13 +196,14 @@ export default function Index({ leaves, employees, leaveBalance }) {
     const canManageRequest = (l) => {
         const s = l.status || 'pending_hod'
         if (['approved', 'rejected'].includes(s)) return false
-        if (['admin', 'super_admin', 'principal'].includes(user?.role)) return true
+        if (['admin', 'super_admin'].includes(user?.role)) return true
         if (user?.id != l.employee_id) return false
         return user?.role === 'staff' ? s === 'pending_hod' : true
     }
 
     const submit = handleSubmit((formData) => {
-        if (noBalance) return
+        const checkingOwnBalance = !edit || edit.employee_id == user?.id
+        if (checkingOwnBalance && noBalance) return
         const done = () => { setShow(false); setEdit(null); reset(defaults) }
         const onError = (serverErrors) => Object.entries(serverErrors).forEach(([k, msgs]) => setError(k, { message: Array.isArray(msgs) ? msgs[0] : msgs }))
         const method = edit ? 'put' : 'post'
@@ -173,7 +226,7 @@ export default function Index({ leaves, employees, leaveBalance }) {
     }
 
     const filtered = leaves.filter(l =>
-        (!filter.status || l.status === filter.status) &&
+        (!filter.status || (l.status || 'pending_hod') === filter.status) &&
         (!filter.employee_id || l.employee_id == filter.employee_id)
     )
 
@@ -271,8 +324,8 @@ export default function Index({ leaves, employees, leaveBalance }) {
                             }
                         }] : []),
                         { header: 'Employee', accessorKey: 'employee.name' },
-                        { header: 'Leave Date', accessorKey: 'leave_date' },
-                        { header: 'Due Date', accessorKey: 'due_date', cell: ({ row }) => row.original.due_date || '—' },
+                        { header: 'Leave Date', accessorKey: 'leave_date', cell: ({ row }) => { const d = row.original.leave_date; if (!d) return '-'; const [y, m, day] = String(d).slice(0, 10).split('-'); return `${day}/${m}/${y}` } },
+                        { header: 'Due Date', accessorKey: 'due_date', cell: ({ row }) => { const d = row.original.due_date; if (!d) return '-'; const [y, m, day] = String(d).slice(0, 10).split('-'); return `${day}/${m}/${y}` } },
                         {
                             header: 'Time',
                             id: 'time',
@@ -282,7 +335,7 @@ export default function Index({ leaves, employees, leaveBalance }) {
                                 return s && e ? `${s.slice(0, 5)} - ${e.slice(0, 5)}` : '—'
                             }
                         },
-                        { header: 'Nature', accessorKey: 'nature' },
+                        { header: 'Nature', accessorKey: 'nature', cell: ({ row }) => natureOptions.find(o => o.value === row.original.nature)?.label || row.original.nature },
                         {
                             header: 'Days / Hours',
                             id: 'duration',
@@ -334,9 +387,11 @@ export default function Index({ leaves, employees, leaveBalance }) {
                         <FormErrors />
                         {leaveBalance && (
                             <div className="mb-3 p-2 bg-light rounded border">
-                                <small className="text-muted">{isPermission ? 'Available Hours: ' : 'Available Balance: '}</small>
+                                <small className="text-muted">
+                                    {isLP ? 'LP days used: ' : (isPermission ? 'Available Hours: ' : 'Available Balance: ')}
+                                </small>
                                 <strong>{available}</strong>
-                                <small className="text-muted"> / {limit} {isPermission ? 'hours' : 'days'}</small>
+                                {!isLP && <small className="text-muted"> / {limit} {isPermission ? 'hours' : 'days'}</small>}
                             </div>
                         )}
                         {leaveBalance && noBalance && (
@@ -350,7 +405,9 @@ export default function Index({ leaves, employees, leaveBalance }) {
                         {isPermission ? (
                             <>
                                 <Row>
-                                    <Col md={6}><FormField name="leave_date" label={nature === 'early_permission' ? 'Early Leave Date' : 'Late Arrival Date'} type="date" control={control} errors={errors} /></Col>
+                                    <Col md={6}><FormField name="leave_date" 
+label={nature === 'early_permission' ? 'Early Leave Date' : 'Late Arrival Date'} type="date" control={control} 
+errors={errors} min={today} /></Col>
                                 </Row>
                                 <Row>
                                     <Col md={6}><FormField name="start_time" label="Start Time" type="time" control={control} errors={errors} /></Col>
@@ -366,14 +423,14 @@ export default function Index({ leaves, employees, leaveBalance }) {
                         ) : (
                             <>
                                 <Row>
-                                    <Col md={6}><FormField name="leave_date" label="Leave Date" type="date" control={control} errors={errors} /></Col>
-                                    <Col md={6}><FormField name="due_date" label="Due Date" type="date" control={control} errors={errors} /></Col>
+                                    <Col md={6}><FormField name="leave_date" label="Leave Date" type="date" control={control} errors={errors} min={today} /></Col>
+                                    <Col md={6}><FormField name="due_date" label="Due Date" type="date" control={control} errors={errors} min={leaveDate || today} /></Col>
                                 </Row>
                             </>
                         )}
                         <Row>
                             <Col md={6}><Select2Field name="nature" label="Nature" control={control} errors={errors}
-                                options={natureOptions} isClearable={false} /></Col>
+                                options={visibleNatureOptions} isClearable={false} /></Col>
                             {!isPermission && <Col md={6}><FormField name="days" label="Days" type="number" step="0.5" control={control} errors={errors} /></Col>}
                         </Row>
                         {HALF_DAY_NATURES.includes(nature) && (

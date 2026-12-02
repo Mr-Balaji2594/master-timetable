@@ -23,7 +23,13 @@ class BookingRequestApiController extends Controller
             ], 403);
         }
 
-        $queries = BookingRequest::with(['employee', 'admin', 'items.resourceUnit.resource']);
+        $queries = BookingRequest::with([
+            'employee:id,emp_id,name,department_id',
+            'admin:id,name',
+            'items:id,booking_request_id,resource_unit_id,booking_start,booking_end,status',
+            'items.resourceUnit:id,resource_id,unit_number',
+            'items.resourceUnit.resource:id,name,resource_type',
+        ]);
 
         // Filter by status
         if ($request->has('status') && $request->status !== 'all') {
@@ -105,7 +111,7 @@ class BookingRequestApiController extends Controller
         $employeeId = $request->query('employee_id');
         $search = $request->query('search');
 
-        $queries = BookingRequest::with(['employee', 'admin']);
+        $queries = BookingRequest::with(['employee:id,emp_id,name,department_id', 'admin:id,name']);
 
         if ($status !== 'all') {
             $queries->where('status', $status);

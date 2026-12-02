@@ -16,9 +16,11 @@ use App\Http\Controllers\LoginAttemptController;
 use App\Http\Controllers\LessonPlanController;
 use App\Http\Controllers\LessonReportController;
 use App\Http\Controllers\PasswordController;
+use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\StaffSubjectController;
 use App\Http\Controllers\SubjectController;
 use App\Http\Controllers\SubstitutionController;
+use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\TimetableController;
 use App\Http\Controllers\AcademicCalendarController;
 use App\Http\Controllers\WorkloadController;
@@ -39,6 +41,12 @@ Route::middleware('auth')->group(function () {
     Route::post('employees/{employee}/reset-password', [EmployeeController::class, 'resetPassword'])->name('employees.reset-password')->middleware('role:management');
     Route::post('employees/{employee}/toggle-status', [EmployeeController::class, 'toggleStatus'])->name('employees.toggle-status')->middleware('role:management');
 
+    Route::get('profile', [ProfileController::class, 'show'])->name('profile.show')->middleware('role:any');
+    Route::put('profile', [ProfileController::class, 'update'])->name('profile.update')->middleware('role:any');
+    Route::get('profile-photo/{filename}', [ProfileController::class, 'photo'])->where('filename', '[A-Za-z0-9._-]+')->name('profile.photo');
+    Route::get('storage/profiles/{filename}', [ProfileController::class, 'photo'])->where('filename', '[A-Za-z0-9._-]+');
+    Route::get('profile/{employee}', [ProfileController::class, 'show'])->name('profile.view')->middleware('role:management');
+    Route::put('profile/{employee}', [ProfileController::class, 'update'])->name('profile.update.other')->middleware('role:management');
     Route::resource('classes', ClassController::class)->except(['show', 'edit', 'create'])->middleware('role:management');
     Route::resource('subjects', SubjectController::class)->except(['show', 'edit', 'create'])->middleware('role:management');
 
@@ -71,7 +79,7 @@ Route::middleware('auth')->group(function () {
     Route::post('substitution/{substitution}/cancel', [SubstitutionController::class, 'cancel'])->name('substitution.cancel')->middleware('role:any');
 
     Route::get('compensations', [CompensationController::class, 'index'])->name('compensations.index')->middleware('role:any');
-    Route::post('compensations', [CompensationController::class, 'store'])->name('compensations.store')->middleware('role:management');
+    Route::post('compensations', [CompensationController::class, 'store'])->name('compensations.store')->middleware('role:any');
     Route::post('compensations/{compensation}/complete', [CompensationController::class, 'complete'])->name('compensations.complete')->middleware('role:any');
     Route::post('compensations/{compensation}/approve', [CompensationController::class, 'approve'])->name('compensations.approve')->middleware('role:management');
     Route::post('compensations/{compensation}/cancel', [CompensationController::class, 'cancel'])->name('compensations.cancel')->middleware('role:any');
@@ -113,6 +121,10 @@ Route::middleware('auth')->group(function () {
     Route::post('login-attempts/reset/{empId}', [LoginAttemptController::class, 'reset'])->name('login-attempts.reset')->middleware('role:admin');
     Route::post('login-attempts/reset-all', [LoginAttemptController::class, 'resetAll'])->name('login-attempts.reset-all')->middleware('role:admin');
 
+    Route::get('settings', [SettingsController::class, 'index'])->name('settings.index')->middleware('role:admin');
+    Route::put('settings', [SettingsController::class, 'update'])->name('settings.update')->middleware('role:admin');
+    Route::post('settings/test-telegram', [SettingsController::class, 'testTelegram'])->name('settings.test-telegram')->middleware('role:admin');
+
     Route::get('change-password', [PasswordController::class, 'index'])->name('change-password.index')->middleware('role:any');
     Route::post('change-password', [PasswordController::class, 'update'])->name('change-password.update')->middleware('role:any');
 
@@ -123,6 +135,8 @@ Route::middleware('auth')->group(function () {
     // Resource Booking - Admin/Principal can manage all requests
     Route::get('resource-booking/admin', [App\Http\Controllers\BookingRequestController::class, 'adminIndex'])->name('resource-booking.admin')->middleware('role:admin,principal');
     Route::get('resource-booking/{bookingRequest}', [App\Http\Controllers\BookingRequestController::class, 'show'])->name('resource-booking.show')->middleware('role:staff,hod,admin,principal');
+    Route::put('resource-booking/{bookingRequest}', [App\Http\Controllers\BookingRequestController::class, 'update'])->name('resource-booking.update')->middleware('role:staff,hod,admin,principal');
+    Route::delete('resource-booking/{bookingRequest}', [App\Http\Controllers\BookingRequestController::class, 'destroy'])->name('resource-booking.destroy')->middleware('role:staff,hod,admin,principal');
     Route::post('resource-booking/{bookingRequest}/approve', [App\Http\Controllers\BookingRequestController::class, 'approve'])->name('resource-booking.approve')->middleware('role:admin,principal');
     Route::post('resource-booking/{bookingRequest}/reject', [App\Http\Controllers\BookingRequestController::class, 'reject'])->name('resource-booking.reject')->middleware('role:admin,principal');
     Route::post('resource-booking/{bookingRequest}/cancel', [App\Http\Controllers\BookingRequestController::class, 'cancel'])->name('resource-booking.cancel')->middleware('role:staff,hod,admin,principal');

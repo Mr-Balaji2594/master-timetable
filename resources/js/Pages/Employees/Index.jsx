@@ -240,6 +240,14 @@ export default function Index({ employees, departments, filters }) {
                                 <i className="bi bi-eye"></i>
                             </Button>
                         )}
+                        <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            onClick={() => router.visit(`/profile/${row.original.emp_id}`)}
+                            title="Profile"
+                        >
+                            <i className="bi bi-person-circle"></i>
+                        </Button>
                         {canManage && (
                             <Button
                                 size="sm"

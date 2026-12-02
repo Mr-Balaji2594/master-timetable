@@ -1,4 +1,7 @@
 import { Document, Page, Text, View, StyleSheet, Image } from '@react-pdf/renderer'
+import { PDF_FONT_FAMILY, registerPdfFonts } from '../Helpers/pdfFonts'
+
+registerPdfFonts()
 
 const HEADING_URL = typeof window !== 'undefined'
     ? `${window.location.origin}/images/heading.png`
@@ -16,7 +19,7 @@ const styles = StyleSheet.create({
     page: {
         padding: '35 30',
         fontSize: 8,
-        fontFamily: 'Helvetica',
+        fontFamily: PDF_FONT_FAMILY,
     },
     border: {
         position: 'absolute',
@@ -239,7 +242,12 @@ const styles = StyleSheet.create({
     },
 })
 
-export default function WorkloadPDF({ workloads, departmentName, totalHours }) {
+export default function WorkloadPDF({
+    workloads,
+    departmentName,
+    totalHours,
+    institutionName = "Master Timetable",
+}) {
     const generatedDate = new Date().toLocaleDateString('en-IN', {
         year: 'numeric', month: 'short', day: 'numeric',
         hour: '2-digit', minute: '2-digit',
@@ -257,7 +265,7 @@ export default function WorkloadPDF({ workloads, departmentName, totalHours }) {
                 <View style={styles.headerBar}>
                     <View style={styles.headerLeft}>
                         <Text style={styles.headerTitle}>Subject Workload</Text>
-                        <Text style={styles.headerSub}>Master Timetable — College Management System</Text>
+                        <Text style={styles.headerSub}>{institutionName} - College Management System</Text>
                     </View>
                     {departmentName && (
                         <View style={styles.headerRight}>

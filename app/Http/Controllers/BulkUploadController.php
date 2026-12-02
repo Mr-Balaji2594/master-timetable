@@ -90,8 +90,11 @@ class BulkUploadController extends Controller
                     } else {
                         $imported++;
                     }
-                } catch (\Exception $e) {
-                    $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
+                } catch (\Illuminate\Validation\ValidationException $e) {
+                    $errors[] = 'Row ' . $line . ': ' . implode(', ', $e->validator->errors()->all());
+                } catch (\Throwable $e) {
+                    report($e);
+                    $errors[] = 'Row ' . $line . ': Could not import this row.';
                 }
             }
             DB::commit();

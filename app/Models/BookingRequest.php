@@ -2,14 +2,19 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
 
 class BookingRequest extends Model
 {
+    use HasFactory;
+
     protected $table = 'booking_requests';
     public $timestamps = true;
 
     protected $fillable = [
+        'uuid',
         'request_number',
         'employee_id',
         'department_id',
@@ -86,6 +91,29 @@ class BookingRequest extends Model
     public function canBeCancelledBy($user): bool
     {
         return $user->id === $this->employee_id || $user->isAdmin() || $user->isSuperAdmin();
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (self $model) {
+            if (empty($model->uuid)) {
+                $model->uuid = (string) Str::uuid();
+            }
+        });
+    }
+
+    public function getRouteKeyName(): string
+    {
+        return 'uuid';
+    }
+
+    public function resolveRouteBinding($value, $field = null)
+    {
+        if ($field === null && is_numeric($value)) {
+            return $this->where('id', $value)->firstOrFail();
+        }
+
+        return $this->where($field ?? $this->getRouteKeyName(), $value)->firstOrFail();
     }
 
     public function canBeApprovedBy($user): bool

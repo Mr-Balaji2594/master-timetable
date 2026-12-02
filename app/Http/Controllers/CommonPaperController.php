@@ -15,11 +15,12 @@ class CommonPaperController extends Controller
         $user = Auth::user();
         $isFullAccess = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
 
-        $allocations = CommonPaperAllocation::with(['subject.department', 'class'])
+        $allocations = CommonPaperAllocation::select(['id', 'subject_id', 'class_id'])
+            ->with(['class:id,name'])
             ->when(!$isFullAccess, fn($q) => $q->whereHas('subject', fn($q) => $q->where('department_id', $user->department_id)))
             ->get();
 
-        $allCommonSubjects = Subject::with('department')
+        $allCommonSubjects = Subject::with('department:id,name')
             ->where('is_common', true)
             ->orderBy('name')
             ->get(['id', 'name', 'code', 'department_id']);
@@ -45,7 +46,7 @@ class CommonPaperController extends Controller
             'allocations' => $allocatedGrouped->filter(fn($a) => $a['subject_id'] === $s->id)->values(),
         ]);
 
-        $classes = SchoolClass::with('department')
+        $classes = SchoolClass::with('department:id,name')
             ->when(!$isFullAccess, fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
             ->get(['id', 'name', 'department_id', 'year']);

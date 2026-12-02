@@ -2,11 +2,16 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicCalendar;
 use App\Models\Employee;
+use App\Models\LeaveRequest;
 use App\Models\LessonPlan;
 use App\Models\SchoolClass;
 use App\Models\Subject;
+use App\Models\SubstitutionDuty;
+use App\Models\TimetableSlot;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Inertia;
 
 class LessonReportController extends Controller
@@ -14,11 +19,32 @@ class LessonReportController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
 
-        $reports = LessonPlan::with(['employee.department', 'class.department', 'subject', 'combinedClasses.department', 'hodApprover', 'principalApprover'])
-            ->when($user->isHOD(), fn($q) => $q->whereHas('employee', fn($q) => $q->where('department_id', $user->department_id)))
+        $reports = LessonPlan::select([
+                'id', 'employee_id', 'class_id', 'subject_id',
+                'day', 'period', 'semester', 'topic', 'description',
+                'unit', 'plan_date', 'status',
+                'hod_approved_by', 'hod_approved_at',
+                'principal_approved_by', 'principal_approved_at',
+            ])
+            ->with([
+                'employee:id,emp_id,name,designation,department_id',
+                'employee.department:id,name',
+                'class:id,name,department_id,year',
+                'class.department:id,name',
+                'subject:id,name,code',
+                'combinedClasses:id,name,department_id,year',
+                'combinedClasses.department:id,name',
+                'hodApprover:id,name',
+                'principalApprover:id,name',
+            ])
+            ->when($user->isHOD(), fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
             ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
             ->where('status', 'approved')
+            ->forActiveSemester()
             ->when(request('employee_id'), fn($q, $v) => $q->where('employee_id', $v))
             ->when(request('class_id'), fn($q, $v) => $q->where('class_id', $v))
             ->when(request('subject_id'), fn($q, $v) => $q->where('subject_id', $v))
@@ -26,7 +52,6 @@ class LessonReportController extends Controller
             ->when(request('from_date'), fn($q, $v) => $q->whereDate('plan_date', '>=', $v))
             ->when(request('to_date'), fn($q, $v) => $q->whereDate('plan_date', '<=', $v))
             ->orderByDesc('plan_date')
-            ->limit(500)
             ->get()
             ->map(fn($p) => [
                 'id' => $p->id,
@@ -73,11 +98,62 @@ class LessonReportController extends Controller
             ->orderBy('name')
             ->get(['id', 'name']);
 
+        $leaves = LeaveRequest::where('status', 'approved')
+            ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
+            ->get(['employee_id', 'leave_date', 'due_date', 'nature', 'days']);
+
+        $substitutions = SubstitutionDuty::whereIn('status', ['pending', 'completed'])
+            ->when($user->isStaff(), fn($q) => $q->where('substitute_employee_id', $user->id))
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('substitute_employee_id', $deptEmployeeIds))
+            ->get([
+                'original_employee_id', 'substitute_employee_id', 'leave_date',
+                'status', 'compensated', 'compensation_hours',
+            ]);
+
+        $lopByEmployee = Employee::when($user->isStaff(), fn($q) => $q->where('id', $user->id))
+            ->when($user->isHOD(), $deptScope)
+            ->get(['id', 'loss_of_pay_availed'])
+            ->mapWithKeys(fn($e) => [$e->id => (float) ($e->loss_of_pay_availed ?? 0)]);
+
+        $fromDate = request('from_date');
+        $toDate = request('to_date');
+        $calendarStats = Cache::remember(
+            "lesson_report_working_days_v2:{$fromDate}:{$toDate}",
+            600,
+            function () use ($fromDate, $toDate) {
+                $row = AcademicCalendar::where('is_working_day', true)
+                    ->when($fromDate, fn($q, $v) => $q->where('calendar_date', '>=', $v))
+                    ->when($toDate, fn($q, $v) => $q->where('calendar_date', '<=', $v))
+                    ->toBase()
+                    ->selectRaw("COUNT(*) as total, SUM(CASE WHEN session = 'June-November' THEN 1 ELSE 0 END) as odd_days")
+                    ->first();
+
+                return [
+                    'total' => (int) ($row->total ?? 0),
+                    'odd_days' => (int) ($row->odd_days ?? 0),
+                ];
+            }
+        );
+        $workingDays = $calendarStats['total'];
+        $oddCollegeDays = $calendarStats['odd_days'];
+
+        $timetableSlots = TimetableSlot::when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
+            ->forActiveSemester()
+            ->get(['id', 'employee_id', 'class_id', 'subject_id', 'day_of_week', 'period_no', 'combined_group_id']);
+
         return Inertia::render('LessonReport/Index', [
             'reports' => $reports,
             'employees' => $employees,
             'classes' => $classes,
             'subjects' => $subjects,
+            'leaves' => $leaves,
+            'substitutions' => $substitutions,
+            'lopByEmployee' => $lopByEmployee,
+            'academicWorkingDays' => $workingDays,
+            'academicOddCollegeDays' => $oddCollegeDays,
+            'timetableSlots' => $timetableSlots,
             'filters' => request()->only(['employee_id', 'class_id', 'subject_id', 'status', 'from_date', 'to_date']),
         ]);
     }
@@ -86,10 +162,32 @@ class LessonReportController extends Controller
     {
         $user = Auth::user();
 
-        $plans = LessonPlan::with(['employee.department', 'class.department', 'subject', 'combinedClasses.department', 'hodApprover', 'principalApprover'])
-            ->when($user->isHOD(), fn($q) => $q->whereHas('employee', fn($q) => $q->where('department_id', $user->department_id)))
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
+
+        $plans = LessonPlan::select([
+                'id', 'employee_id', 'class_id', 'subject_id',
+                'day', 'period', 'semester', 'topic', 'description',
+                'unit', 'plan_date', 'status',
+                'hod_approved_by', 'hod_approved_at',
+                'principal_approved_by', 'principal_approved_at',
+            ])
+            ->with([
+                'employee:id,emp_id,name,designation,department_id',
+                'employee.department:id,name',
+                'class:id,name,department_id,year',
+                'class.department:id,name',
+                'subject:id,name,code',
+                'combinedClasses:id,name,department_id,year',
+                'combinedClasses.department:id,name',
+                'hodApprover:id,name',
+                'principalApprover:id,name',
+            ])
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
             ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
             ->where('status', 'approved')
+            ->forActiveSemester()
             ->when(request('employee_id'), fn($q, $v) => $q->where('employee_id', $v))
             ->when(request('class_id'), fn($q, $v) => $q->where('class_id', $v))
             ->when(request('subject_id'), fn($q, $v) => $q->where('subject_id', $v))

@@ -30,7 +30,8 @@ class DashboardController extends Controller
                 'classes_count' => SchoolClass::count(),
                 'subjects_count' => Subject::count(),
             ];
-            $pendingLeaves = LeaveRequest::with('employee')
+            $pendingLeaves = LeaveRequest::select(['id', 'employee_id', 'nature', 'leave_date', 'status'])
+                ->with('employee:id,name')
                 ->whereIn('status', $user->isPrincipal() ? ['pending_principal'] : ['pending_hod', 'pending_principal'])
                 ->orderByDesc('leave_date')
                 ->take(5)
@@ -50,7 +51,8 @@ class DashboardController extends Controller
                 'classes_count' => SchoolClass::where('department_id', $user->department_id)->count(),
                 'subjects_count' => Subject::where('department_id', $user->department_id)->count(),
             ];
-            $pendingLeaves = LeaveRequest::with('employee')
+            $pendingLeaves = LeaveRequest::select(['id', 'employee_id', 'nature', 'leave_date', 'status'])
+                ->with('employee:id,name')
                 ->whereIn('employee_id', $deptIds)
                 ->where('status', 'pending_hod')
                 ->orderByDesc('leave_date')
@@ -67,15 +69,29 @@ class DashboardController extends Controller
             $today = now()->dayOfWeek;
             $today = $today === 0 ? 7 : $today;
 
+            $leaveStats = LeaveRequest::where('employee_id', $user->id)
+                ->selectRaw("COUNT(*) as total, SUM(CASE WHEN status = 'pending_hod' THEN 1 ELSE 0 END) as pending")
+                ->first();
+
+            $rawTodaySlots = TimetableSlot::select(['id', 'class_id', 'subject_id', 'period_no', 'combined_group_id', 'room_no'])
+                ->with(['class:id,name', 'subject:id,name,code'])
+                ->where('employee_id', $user->id)
+                ->where('day_of_week', $today)
+                ->forActiveSemester()
+                ->orderBy('period_no')
+                ->get();
+
             $stats = [
-                'my_leave_count' => LeaveRequest::where('employee_id', $user->id)->count(),
-                'my_pending_leave' => LeaveRequest::where('employee_id', $user->id)->where('status', 'pending_hod')->count(),
-                'my_plans_count' => LessonPlan::where('employee_id', $user->id)->count(),
-                'my_classes_today' => TimetableSlot::where('employee_id', $user->id)->where('day_of_week', $today)->count(),
+                'my_leave_count' => (int) ($leaveStats->total ?? 0),
+                'my_pending_leave' => (int) ($leaveStats->pending ?? 0),
+                'my_plans_count' => LessonPlan::where('employee_id', $user->id)->forActiveSemester()->count(),
+                'my_classes_today' => $rawTodaySlots->count(),
             ];
 
-            $recentPlans = LessonPlan::with(['class', 'subject'])
+            $recentPlans = LessonPlan::select(['id', 'class_id', 'subject_id', 'topic', 'plan_date', 'status'])
+                ->with(['class:id,name', 'subject:id,name'])
                 ->where('employee_id', $user->id)
+                ->forActiveSemester()
                 ->orderByDesc('plan_date')
                 ->take(5)
                 ->get()
@@ -88,12 +104,7 @@ class DashboardController extends Controller
                     'status' => $p->status,
                 ]);
 
-            $dayOfWeek = now()->dayOfWeek;
-            $todaySlots = TimetableSlot::with(['class', 'subject'])
-                ->where('employee_id', $user->id)
-                ->where('day_of_week', $dayOfWeek === 0 ? 7 : $dayOfWeek)
-                ->orderBy('period_no')
-                ->get()
+            $todaySlots = $rawTodaySlots
                 ->groupBy('period_no')
                 ->flatMap(function ($group) {
                     $rows = collect();

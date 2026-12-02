@@ -36,24 +36,30 @@ class SecurityHeaders
                 . "img-src 'self' data: blob:; "
                 . "font-src 'self' data:; "
                 . "connect-src 'self' data: blob:; "
-                . "worker-src 'self' blob:; "
+                .                 "worker-src 'self' blob:; "
                 . "object-src 'none'; "
+                . "frame-src 'self' blob:; "
                 . "frame-ancestors 'none'; "
                 . "base-uri 'self'; "
                 . "form-action 'self'"
             );
         } else {
             // Relaxed policy for local development (Vite HMR uses ws: and eval).
+            // Vite is pinned to 127.0.0.1 in vite.config.js; IPv6 literals
+            // (e.g. [::1]) are not valid CSP sources in Chromium.
+            $vite = 'http://localhost:5173 http://127.0.0.1:5173';
+            $viteWs = 'ws://localhost:5173 ws://127.0.0.1:5173';
             $response->headers->set(
                 'Content-Security-Policy',
                 "default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                . "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                . "style-src 'self' 'unsafe-inline'; "
+                . "script-src 'self' 'unsafe-inline' 'unsafe-eval' {$vite}; "
+                . "style-src 'self' 'unsafe-inline' {$vite}; "
                 . "img-src 'self' data: blob:; "
                 . "font-src 'self' data:; "
-                . "connect-src 'self' data: blob: ws: wss: http://localhost:* http://127.0.0.1:*; "
-                . "worker-src 'self' blob:; "
+                . "connect-src 'self' data: blob: ws: wss: {$vite} {$viteWs}; "
+                .                 "worker-src 'self' blob:; "
                 . "object-src 'none'; "
+                . "frame-src 'self' blob:; "
                 . "frame-ancestors 'none'; "
                 . "base-uri 'self'; "
                 . "form-action 'self'"

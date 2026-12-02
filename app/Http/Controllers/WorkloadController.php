@@ -14,14 +14,15 @@ class WorkloadController extends Controller
     {
         $user = Auth::user();
 
-        $workloads = Workload::with('department')
-            ->whereHas('department', fn($q) => $q->where('code', '!=', '001'))
+        $departments = Department::where('code', '!=', '001')->orderBy('name')->get(['id', 'name']);
+
+        $workloads = Workload::with('department:id,name')
+            ->whereIn('department_id', $departments->pluck('id'))
             ->when($user->isStaff() || $user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
+            ->forActiveSemester()
             ->orderBy('year')->orderBy('subject_name')->get();
 
         $years = Workload::select('year')->distinct()->orderBy('year')->pluck('year');
-
-        $departments = Department::where('code', '!=', '001')->orderBy('name')->get(['id', 'name']);
 
         $subjects = Subject::whereNotNull('name')
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))

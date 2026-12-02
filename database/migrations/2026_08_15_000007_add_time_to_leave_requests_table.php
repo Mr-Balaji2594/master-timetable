@@ -12,8 +12,12 @@ return new class extends Migration
             if (Schema::hasColumn('leave_requests', 'time')) {
                 $table->dropColumn('time');
             }
-            $table->time('start_time')->nullable()->after('due_date');
-            $table->time('due_time')->nullable()->after('start_time');
+            if (!Schema::hasColumn('leave_requests', 'start_time')) {
+                $table->time('start_time')->nullable()->after('due_date');
+            }
+            if (!Schema::hasColumn('leave_requests', 'due_time')) {
+                $table->time('due_time')->nullable()->after('start_time');
+            }
         });
     }
 

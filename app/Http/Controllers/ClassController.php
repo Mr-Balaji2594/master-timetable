@@ -19,7 +19,8 @@ class ClassController extends Controller
     {
         $user = Auth::user();
 
-        $classes = SchoolClass::with('department')
+        $classes = SchoolClass::select(['id', 'name', 'department_id', 'program_type', 'batch_year', 'year', 'block', 'floor'])
+            ->with('department:id,name')
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderByRaw("(name REGEXP '^[0-9]+$') DESC, CAST(name AS UNSIGNED) ASC, name ASC")
             ->get()

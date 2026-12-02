@@ -9,7 +9,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('login_attempts', function (Blueprint $table) {
-            $table->string('user_agent', 255)->nullable()->after('ip_address');
+            if (!Schema::hasColumn('login_attempts', 'user_agent')) {
+                $table->string('user_agent', 255)->nullable()->after('ip_address');
+            }
         });
     }
 

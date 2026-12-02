@@ -33,6 +33,13 @@ return Application::configure(basePath: dirname(__DIR__))
             fn (Request $request) => $request->is('api/*'),
         );
 
+        // brotherBot Telegram alert for every reported exception. Must be
+        // registered BEFORE the QueryException callback below: a report
+        // callback returning false stops the whole chain (Handler.php loop).
+        $exceptions->report(function (\Throwable $e): void {
+            app(\App\Services\TelegramNotifier::class)->report($e);
+        });
+
         // QueryException messages embed the full SQL *with bindings*, which has
         // included bcrypt hashes (INSERT INTO employees ... password) in
         // storage/logs. Log the driver error plus the placeholder SQL only.
@@ -46,5 +53,32 @@ return Application::configure(basePath: dirname(__DIR__))
             );
 
             return false;
+        });
+
+        $exceptions->render(function (\Throwable $e, Request $request) {
+            if (
+                $e instanceof \Illuminate\Validation\ValidationException
+                || $e instanceof \Illuminate\Auth\AuthenticationException
+                || $e instanceof \Illuminate\Auth\Access\AuthorizationException
+                || $e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface
+            ) {
+                return null;
+            }
+
+            if ($request->is('api/*') || ($request->expectsJson() && ! $request->header('X-Inertia'))) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Something went wrong. The administrator has been notified.',
+                ], 500);
+            }
+
+            if ($request->header('X-Inertia') && ! $request->isMethod('GET')) {
+                return redirect()->back()->with(
+                    'error',
+                    'Something went wrong while processing your request. The administrator has been notified.'
+                );
+            }
+
+            return response()->view('errors.500', [], 500);
         });
     })->create();

@@ -83,7 +83,7 @@ class LoginController extends Controller
 
         record_login_attempt($credentials['emp_id'], false);
 
-        $remaining = MAX_FAILED_ATTEMPTS - failed_login_attempts_in_window($credentials['emp_id'], $request->ip());
+        $remaining = max_failed_login_attempts() - failed_login_attempts_in_window($credentials['emp_id'], $request->ip());
         $hint = $remaining > 0
             ? " You have {$remaining} attempt(s) remaining before your account is locked."
             : '';

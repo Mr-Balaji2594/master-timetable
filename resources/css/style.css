@@ -2765,3 +2765,32 @@ textarea:focus-visible,
         font-weight: 600;
     }
 }
+
+.settings-nav {
+    gap: 4px;
+}
+
+.settings-nav .nav-link {
+    color: var(--text-secondary);
+    font-weight: 500;
+    font-size: 0.9rem;
+    padding: 0.6rem 0.9rem;
+    border-radius: var(--radius-md);
+    transition: background-color var(--transition), color var(--transition);
+}
+
+.settings-nav .nav-link:hover {
+    background: var(--primary-bg);
+    color: var(--primary);
+}
+
+.settings-nav .nav-link.active {
+    background: var(--primary);
+    color: #ffffff;
+}
+
+@media (min-width: 992px) {
+    .border-end-lg {
+        border-right: 1px solid var(--border-color);
+    }
+}

@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FiltersByActiveSemester;
 use Illuminate\Database\Eloquent\Model;
 
 class TimetableSlot extends Model
 {
+    use FiltersByActiveSemester;
+
     protected $table = 'timetable';
     public $timestamps = false;
 

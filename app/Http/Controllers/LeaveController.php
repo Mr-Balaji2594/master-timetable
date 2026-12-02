@@ -23,12 +23,26 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
 
-        $leaves = LeaveRequest::with(['employee', 'hodApprover', 'principalApprover'])
+        $deptEmployeeIds = $user->isHOD()
+            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            : null;
+
+        $leaves = LeaveRequest::select([
+                'id', 'employee_id', 'leave_date', 'due_date',
+                'start_time', 'due_time', 'nature', 'days', 'reason', 'status',
+                'hod_approved_by', 'hod_approved_at',
+                'principal_approved_by', 'principal_approved_at',
+            ])
+            ->with([
+                'employee:id,emp_id,name,department_id',
+                'hodApprover:id,name',
+                'principalApprover:id,name',
+            ])
             ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user) {
+            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
                 $q->where('employee_id', $user->id)
-                    ->orWhere(function ($w) use ($user) {
-                        $w->whereHas('employee', fn($e) => $e->where('department_id', $user->department_id))
+                    ->orWhere(function ($w) use ($deptEmployeeIds) {
+                        $w->whereIn('employee_id', $deptEmployeeIds)
                             ->where(fn($s) => $s->whereNull('status')->orWhere('status', 'pending_hod'));
                     });
             }))
@@ -73,6 +87,7 @@ class LeaveController extends Controller
             'late_permission_limit', 'late_permission_availed',
             'deputation_limit', 'deputation_availed',
             'earned_leave_limit', 'earned_leave_availed',
+            'loss_of_pay_availed',
         ]);
 
         return Inertia::render('Leave/Index', [
@@ -88,9 +103,27 @@ class LeaveController extends Controller
 
         $data = $this->validatedLeaveData();
         $data['employee_id'] = $user->id;
-        $data['status'] = ($user->isHOD() || $user->isPrincipal()) ? 'pending_principal' : 'pending_hod';
 
-        LeaveRequest::create($data);
+        if ($data['nature'] === 'loss_of_pay') {
+            $data['status'] = 'approved';
+            $data['principal_approved_by'] = $user->id;
+            $data['principal_approved_at'] = now();
+        } else {
+            $data['status'] = ($user->isHOD() || $user->isPrincipal()) ? 'pending_principal' : 'pending_hod';
+        }
+
+        $this->ensureLeaveBalance($user->id, $data['nature'], (float) $data['days']);
+        $this->ensureNoDuplicateLeave($user->id, $data['leave_date'], $data['due_date'] ?? $data['leave_date']);
+
+        $leave = LeaveRequest::create($data);
+
+        if ($data['nature'] === 'loss_of_pay') {
+            $column = $this->availedColumn('loss_of_pay');
+            if ($column !== null) {
+                Employee::where('id', $user->id)->increment($column, $data['days']);
+            }
+            audit_log('leave_lp_auto', "Auto-approved LP leave #{$leave->id} for employee #{$user->id}");
+        }
         $timeDetail = $data['start_time'] ? " from {$data['start_time']} to {$data['due_time']}" : '';
         audit_log('leave_apply', "Applied for leave: {$data['nature']} from {$data['leave_date']} to {$data['due_date']}{$timeDetail}");
 
@@ -101,7 +134,7 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
 
-        if ($leave->employee_id !== $user->id && !$user->isAdmin() && !$user->isPrincipal()) {
+        if ($leave->employee_id !== $user->id && !$user->isAdmin()) {
             return redirect()->back()->with('error', 'You can only edit your own leave requests');
         }
 
@@ -114,7 +147,24 @@ class LeaveController extends Controller
         }
 
         $data = $this->validatedLeaveData();
+
+        $this->ensureLeaveBalance($leave->employee_id, $data['nature'], (float) $data['days'], $leave->id);
+        $this->ensureNoDuplicateLeave($leave->employee_id, $data['leave_date'], $data['due_date'] ?? $data['leave_date'], $leave->id);
+
+        if ($data['nature'] === 'loss_of_pay' && $leave->nature !== 'loss_of_pay') {
+            $data['status'] = 'approved';
+            $data['principal_approved_by'] = $user->id;
+            $data['principal_approved_at'] = now();
+        }
+
         $leave->update($data);
+
+        if ($data['nature'] === 'loss_of_pay' && $leave->wasChanged('status')) {
+            $column = $this->availedColumn('loss_of_pay');
+            if ($column !== null) {
+                Employee::where('id', $leave->employee_id)->increment($column, (float) $data['days']);
+            }
+        }
 
         audit_log('leave_update', "Updated leave #{$leave->id} for employee #{$leave->employee_id}");
 
@@ -125,7 +175,7 @@ class LeaveController extends Controller
     {
         $user = Auth::user();
 
-        if ($leave->employee_id !== $user->id && !$user->isAdmin() && !$user->isPrincipal()) {
+        if ($leave->employee_id !== $user->id && !$user->isAdmin()) {
             return redirect()->back()->with('error', 'You can only delete your own leave requests');
         }
 
@@ -150,9 +200,9 @@ class LeaveController extends Controller
             'due_date' => 'nullable|date|after_or_equal:leave_date',
             'start_time' => 'nullable|date_format:H:i',
             'due_time' => 'nullable|date_format:H:i',
-            'nature' => 'required|string|in:casual,medical,onduty,early_permission,late_permission,deputation,earned',
+            'nature' => 'required|string|in:casual,medical,onduty,early_permission,late_permission,deputation,earned,loss_of_pay',
             'days' => 'required|numeric|min:0|max:30',
-            'reason' => 'required|string',
+            'reason' => 'nullable|string',
         ]);
 
         if (in_array($data['nature'], ['early_permission', 'late_permission'])) {
@@ -163,16 +213,97 @@ class LeaveController extends Controller
                 throw ValidationException::withMessages(['due_time' => 'Due time must be after start time']);
             }
             $data['days'] = $this->hoursBetween($data['start_time'], $data['due_time']);
+            if ($data['days'] <= 0) {
+                throw ValidationException::withMessages(['due_time' => 'Permission duration must be greater than 0']);
+            }
             $data['due_date'] = $data['leave_date'];
         } else {
             if (empty($data['due_date'])) {
                 throw ValidationException::withMessages(['due_date' => 'Due date is required']);
             }
+            if ((float) $data['days'] < 0.5) {
+                throw ValidationException::withMessages(['days' => 'Duration must be at least 0.5 day']);
+            }
             $data['start_time'] = null;
             $data['due_time'] = null;
         }
 
+        if ($data['nature'] !== 'loss_of_pay' && empty(trim((string) ($data['reason'] ?? '')))) {
+            throw ValidationException::withMessages(['reason' => 'Reason is required']);
+        }
+
+        if ($data['nature'] === 'loss_of_pay' && empty(trim((string) ($data['reason'] ?? '')))) {
+            $data['reason'] = 'Loss of Pay';
+        }
+
         return $data;
+    }
+
+    private function limitColumn(string $nature): ?string
+    {
+        return [
+            'casual' => 'casual_leave_limit',
+            'medical' => 'medical_leave_limit',
+            'onduty' => 'onduty_leave_limit',
+            'early_permission' => 'early_permission_limit',
+            'late_permission' => 'late_permission_limit',
+            'deputation' => 'deputation_limit',
+            'earned' => 'earned_leave_limit',
+        ][$nature] ?? null;
+    }
+
+    private function ensureLeaveBalance(int $employeeId, string $nature, float $requestedDays, ?int $excludeLeaveId = null): void
+    {
+        $limitColumn = $this->limitColumn($nature);
+        $availedColumn = $this->availedColumn($nature);
+
+        if ($limitColumn === null || $availedColumn === null) {
+            return;
+        }
+
+        $employee = Employee::find($employeeId);
+
+        if (!$employee) {
+            return;
+        }
+
+        $limit = (float) $employee->{$limitColumn};
+        $availed = (float) $employee->{$availedColumn};
+
+        $pendingQuery = LeaveRequest::where('employee_id', $employeeId)
+            ->where('nature', $nature)
+            ->where(fn($q) => $q->whereNull('status')->orWhereIn('status', ['pending_hod', 'pending_principal']));
+
+        if ($excludeLeaveId !== null) {
+            $pendingQuery->where('id', '!=', $excludeLeaveId);
+        }
+
+        $pendingDays = (float) $pendingQuery->sum('days');
+
+        if ($availed + $pendingDays + $requestedDays > $limit) {
+            $remaining = max(0, $limit - $availed - $pendingDays);
+            throw ValidationException::withMessages([
+                'days' => "Insufficient leave balance. Remaining: {$remaining}, requested: {$requestedDays}.",
+            ]);
+        }
+    }
+
+    private function ensureNoDuplicateLeave(int $employeeId, string $leaveDate, string $dueDate, ?int $excludeLeaveId = null): void
+    {
+        $query = LeaveRequest::where('employee_id', $employeeId)
+            ->where(fn($q) => $q->whereNull('status')->orWhereIn('status', ['pending_hod', 'pending_principal', 'approved']))
+            ->whereDate('leave_date', '<=', $dueDate)
+            ->whereDate('due_date', '>=', $leaveDate);
+
+        if ($excludeLeaveId !== null) {
+            $query->where('id', '!=', $excludeLeaveId);
+        }
+
+        if ($query->exists()) {
+            throw ValidationException::withMessages([
+                'leave_date' => 'A leave request already exists for this date range.',
+            ]);
+        }
     }
 
     private function availedColumn(string $nature): ?string
@@ -185,6 +316,7 @@ class LeaveController extends Controller
             'late_permission' => 'late_permission_availed',
             'deputation' => 'deputation_availed',
             'earned' => 'earned_leave_availed',
+            'loss_of_pay' => 'loss_of_pay_availed',
         ][$nature] ?? null;
     }
 
@@ -336,7 +468,7 @@ class LeaveController extends Controller
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
         $leaves = $this->eligibleBulkQuery($ids)
-            ->whereIn('status', ['pending_hod', 'pending_principal'])
+            ->where(fn($q) => $q->whereNull('status')->orWhereIn('status', ['pending_hod', 'pending_principal']))
             ->get(['id', 'employee_id', 'nature', 'days']);
 
         if ($leaves->isEmpty()) {
@@ -358,7 +490,7 @@ class LeaveController extends Controller
                 if ($column === null) {
                     continue;
                 }
-                $grouped[$column][$leave->employee_id] = ($grouped[$column][$leave->employee_id] ?? 0) + (int) $leave->days;
+                $grouped[$column][$leave->employee_id] = ($grouped[$column][$leave->employee_id] ?? 0) + (float) $leave->days;
             }
 
             foreach ($grouped as $column => $perEmployee) {
@@ -394,7 +526,7 @@ class LeaveController extends Controller
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
         $query = $this->eligibleBulkQuery($ids)
-            ->whereNotIn('status', ['approved', 'rejected']);
+            ->where(fn($q) => $q->whereNull('status')->orWhereNotIn('status', ['approved', 'rejected']));
 
         $count = (clone $query)->count();
 

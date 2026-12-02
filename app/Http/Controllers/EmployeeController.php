@@ -40,7 +40,8 @@ class EmployeeController extends Controller
     {
         $user = Auth::user();
 
-        $employees = Employee::with('department')
+        $employees = Employee::select(['id', 'emp_id', 'department_id', 'name', 'designation', 'mode', 'role', 'is_active'])
+            ->with('department:id,name')
             ->when(request('department_id'), fn($q, $v) => $q->where('department_id', $v))
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('emp_id')
@@ -94,6 +95,16 @@ class EmployeeController extends Controller
         $data['is_active'] = true;
         $data['mode'] = $data['mode'] ?? 'permanent';
         $data['must_change_password'] = true;
+
+        $data += [
+            'casual_leave_limit' => (int) setting('default_casual_leave_limit', 12),
+            'medical_leave_limit' => (int) setting('default_medical_leave_limit', 10),
+            'onduty_leave_limit' => (int) setting('default_onduty_leave_limit', 5),
+            'early_permission_limit' => (int) setting('default_early_permission_limit', 2),
+            'late_permission_limit' => (int) setting('default_late_permission_limit', 2),
+            'deputation_limit' => (int) setting('default_deputation_limit', 5),
+            'earned_leave_limit' => (int) setting('default_earned_leave_limit', 0),
+        ];
 
         Employee::create($data);
         audit_log('employee_create', "Created employee: {$data['emp_id']} - {$data['name']}");

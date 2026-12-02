@@ -2,10 +2,13 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FiltersByActiveSemester;
 use Illuminate\Database\Eloquent\Model;
 
 class LessonPlan extends Model
 {
+    use FiltersByActiveSemester;
+
     public $timestamps = false;
 
     protected $fillable = [

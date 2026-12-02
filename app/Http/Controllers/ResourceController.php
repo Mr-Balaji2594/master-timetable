@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Resource;
 use App\Models\ResourceUnit;
+use App\Models\AcademicCalendar;
 use App\Models\BookingRequest;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -19,25 +20,39 @@ class ResourceController extends Controller
     {
         $user = Auth::user();
 
-        $resources = Resource::with(['units' => function ($query) {
-            $query->select('id', 'resource_id', 'unit_number', 'status');
-        }])->when(
-            !$user->isAdmin() && !$user->isSuperAdmin(),
-            fn($q) => $q->where('is_active', true)
-        )->orderBy('name')->get();
+        $resources = Resource::select(['id', 'name', 'resource_type', 'description', 'is_active', 'quantity'])
+            ->with(['units' => function ($query) {
+                $query->select('id', 'resource_id', 'unit_number', 'status');
+            }])->when(
+                !$user->isAdmin() && !$user->isSuperAdmin(),
+                fn($q) => $q->where('is_active', true)
+            )->orderBy('name')->get();
 
-        $myRequests = BookingRequest::with(['items.resourceUnit.resource'])
+        $myRequests = BookingRequest::select(['id', 'uuid', 'request_number', 'employee_id', 'purpose', 'description', 'status', 'requested_at'])
+            ->with([
+                'items:id,booking_request_id,resource_unit_id,booking_start,booking_end',
+                'items.resourceUnit:id,resource_id,unit_number',
+                'items.resourceUnit.resource:id,resource_type',
+            ])
             ->where('employee_id', $user->id)
             ->orderBy('requested_at', 'desc')
+            ->limit(500)
             ->get()
             ->map(function ($request) {
+                $firstItem = $request->items->first();
                 return [
                     'id' => $request->id,
+                    'uuid' => $request->uuid,
                     'request_number' => $request->request_number ?? 'BR-' . str_pad($request->id, 6, '0', STR_PAD_LEFT),
-                    'date' => $request->items->first()?->booking_start?->format('Y-m-d') ?? '-',
-                    'time' => $request->items->first() ? ($request->items->first()->booking_start->format('H:i') . ' - ' . $request->items->first()->booking_end->format('H:i')) : '-',
+                    'date' => $firstItem?->booking_start?->format('Y-m-d') ?? '-',
+                    'start_time' => $firstItem?->booking_start?->format('H:i'),
+                    'end_time' => $firstItem?->booking_end?->format('H:i'),
+                    'time' => $firstItem ? ($firstItem->booking_start->format('H:i') . ' - ' . $firstItem->booking_end->format('H:i')) : '-',
                     'resources' => $request->items->map(fn($item) => $item->resourceUnit?->unit_number ?? '-')->implode(', '),
+                    'resource_type' => $firstItem?->resourceUnit?->resource?->resource_type ?? '',
+                    'resource_unit_ids' => $request->items->pluck('resource_unit_id')->map(fn($id) => (int) $id)->values(),
                     'purpose' => $request->purpose,
+                    'description' => $request->description,
                     'status' => $request->status,
                     'requested_at' => $request->requested_at,
                 ];
@@ -62,6 +77,7 @@ class ResourceController extends Controller
                 ];
             }),
             'myRequests' => $myRequests,
+            'academicDays' => AcademicCalendar::workingDayMap(),
         ]);
     }
 

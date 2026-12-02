@@ -21,8 +21,16 @@ class StaffSubjectController extends Controller
     {
         $user = Auth::user();
 
-        $assignments = EmployeeSubject::with(['employee.department', 'subject'])
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->whereHas('employee', fn($q) => $q->where('department_id', $user->department_id)))
+        $isFullAccess = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+
+        $employees = Employee::where('is_active', true)
+            ->when(!$isFullAccess, fn($q) => $q->where('department_id', $user->department_id))
+            ->orderBy('name')
+            ->get(['id', 'emp_id', 'name', 'department_id']);
+
+        $assignments = EmployeeSubject::select(['id', 'employee_id', 'subject_id'])
+            ->with(['employee:id,emp_id,name,department_id', 'employee.department:id,name', 'subject:id,name,code'])
+            ->when(!$isFullAccess, fn($q) => $q->whereIn('employee_id', $employees->pluck('id')))
             ->orderBy('employee_id')
             ->get()
             ->map(fn($a) => [
@@ -33,13 +41,8 @@ class StaffSubjectController extends Controller
                 'subject' => $a->subject ? ['id' => $a->subject->id, 'name' => $a->subject->name, 'code' => $a->subject->code] : null,
             ]);
 
-        $employees = Employee::where('is_active', true)
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
-            ->orderBy('name')
-            ->get(['id', 'emp_id', 'name', 'department_id']);
-
-        $subjects = Subject::with('department')
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal() && !$user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
+        $subjects = Subject::with('department:id,name')
+            ->when(!$isFullAccess && !$user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('department_id')
             ->orderBy('name')
             ->get(['id', 'name', 'code', 'department_id']);

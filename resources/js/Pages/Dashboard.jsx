@@ -2,6 +2,7 @@ import { Head, Link, usePage } from '@inertiajs/react'
 import { Card, Badge } from 'react-bootstrap'
 import DataTable from '../Components/DataTable'
 import AuthenticatedLayout from '../Layouts/Authenticated'
+import { profilePhotoUrl } from '../Helpers/profilePhoto'
 
 const statusColors = { pending_hod: 'warning', pending_principal: 'info', approved: 'success', rejected: 'danger' }
 const statusLabels = { pending_hod: 'Pending HOD', pending_principal: 'Pending Principal', approved: 'Approved', rejected: 'Rejected' }
@@ -152,7 +153,16 @@ function WelcomeHero({ user, heroStats }) {
 
                 <div className="welcome-hero-card">
                     <div className="hero-avatar-ring">
-                        <div className="hero-avatar">{userInitial}</div>
+                        {user?.photo_path ? (
+                            <img
+                                src={profilePhotoUrl(user.photo_path)}
+                                alt={user?.name}
+                                className="hero-avatar"
+                                style={{ objectFit: "cover" }}
+                            />
+                        ) : (
+                            <div className="hero-avatar">{userInitial}</div>
+                        )}
                     </div>
                     <div className="hero-card-info">
                         <div className="hero-card-name">{user?.name}</div>

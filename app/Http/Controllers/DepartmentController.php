@@ -14,7 +14,8 @@ class DepartmentController extends Controller
     {
         $user = Auth::user();
 
-        $departments = Department::with('hod')
+        $departments = Department::select(['id', 'name', 'code', 'hod_id', 'branch_code', 'staff_count'])
+            ->with('hod:id,name')
             ->withCount(['employees', 'subjects'])
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('id', $user->department_id))
             ->orderBy('name')

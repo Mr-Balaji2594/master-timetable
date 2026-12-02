@@ -152,43 +152,12 @@ class AvailabilityService
     }
 
     /**
-     * Convert datetime to timetable period_no.
-     * Maps the start time to a period number based on a 5-period day schedule:
-     * Period 1: 08:00-09:00
-     * Period 2: 09:00-10:00
-     * Period 3: 10:00-11:00
-     * Period 4: 11:00-12:00
-     * Period 5: 12:00-13:00
-     *
-     * @param Carbon $startDt
-     * @param Carbon $endDt
-     * @return int|null
+     * Convert datetime to timetable period_no using the configured schedule
+     * (periods per day, first period start time and period length).
      */
     private function dateTimeToPeriodNo(Carbon $startDt, Carbon $endDt): ?int
     {
-        // Map hour to period (5-period day: 8:00-13:00)
-        // Period 1: 08:00-09:00, Period 2: 09:00-10:00, etc.
-        $hour = (int) $startDt->format('H');
-        $minute = (int) $startDt->format('i');
-
-        // Calculate period: floor((hour - 8) * 60 + minute) / 60 + 1
-        // But with 5 periods from 08:00 to 13:00 (5 hours = 5 periods)
-        if ($hour >= 8 && $hour < 13) {
-            $period = $hour - 8 + 1; // 8->1, 9->2, 10->3, 11->4, 12->5
-            return $period;
-        }
-
-        // If outside 08:00-13:00 range, return null (no timetable period)
-        // But we should still check if the slot overlaps with any period
-        // For simplicity, return the closest period or null
-        if ($hour < 8) {
-            return 1; // Before first period, check from start of day
-        }
-        if ($hour >= 13) {
-            return 5; // After last period, check up to period 5
-        }
-
-        return null;
+        return app(TimetableScheduleService::class)->periodFor($startDt);
     }
 
     /**
