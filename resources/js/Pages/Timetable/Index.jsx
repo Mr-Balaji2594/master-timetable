@@ -10,7 +10,7 @@ import {
     Badge,
     Spinner,
 } from "react-bootstrap";
-import { useState, useMemo, useEffect } from "react";
+import { Fragment, useState, useMemo, useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -111,6 +111,35 @@ export default function Index({
         () => Array.from({ length: periodsCount }, (_, index) => index + 1),
         [periodsCount],
     );
+    const { periodTimingsMap, breaksAfterPeriod } = useMemo(() => {
+        const to12 = (hhmm) => {
+            const [h, m] = hhmm.split(":").map(Number);
+            const suffix = h >= 12 ? "PM" : "AM";
+            const h12 = h % 12 || 12;
+            return `${h12}:${String(m).padStart(2, "0")} ${suffix}`;
+        };
+        const raw = String(settings?.period_timings || "");
+        const slots = raw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const map = {};
+        const parsed = [];
+        slots.forEach((slot, idx) => {
+            const match = slot.match(/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})$/);
+            if (match) {
+                map[idx + 1] = `${to12(match[1])} - ${to12(match[2])}`;
+                parsed[idx + 1] = { start: match[1], end: match[2] };
+            }
+        });
+        const breaks = {};
+        for (let p = 1; p < periodsCount; p++) {
+            if (parsed[p] && parsed[p + 1] && parsed[p + 1].start > parsed[p].end) {
+                breaks[p] = `${to12(parsed[p].end)} - ${to12(parsed[p + 1].start)}`;
+            }
+        }
+        return { periodTimingsMap: map, breaksAfterPeriod: breaks };
+    }, [settings?.period_timings, periodsCount]);
     const isStaff = user?.role === "staff";
     const isHod = user?.role === "hod";
     const isPrincipalAdmin = ["principal", "admin", "super_admin"].includes(
@@ -808,12 +837,29 @@ export default function Index({
                                             Day
                                         </th>
                                         {PERIODS.map((p) => (
-                                            <th
-                                                key={p}
-                                                className="period-header text-center"
-                                            >
-                                                Period {p}
-                                            </th>
+                                            <Fragment key={`h-${p}`}>
+                                                <th
+                                                    className="period-header text-center"
+                                                >
+                                                    <div>Period {p}</div>
+                                                    {periodTimingsMap[p] && (
+                                                        <div className="fw-normal text-muted" style={{ fontSize: "0.7rem" }}>
+                                                            {periodTimingsMap[p]}
+                                                        </div>
+                                                    )}
+                                                </th>
+                                                {breaksAfterPeriod[p] && (
+                                                    <th
+                                                        className="text-center bg-warning-subtle text-warning-emphasis"
+                                                        style={{ width: "54px", minWidth: "54px", fontSize: "0.7rem" }}
+                                                    >
+                                                        <div>Break</div>
+                                                        <div className="fw-normal" style={{ fontSize: "0.62rem" }}>
+                                                            {breaksAfterPeriod[p]}
+                                                        </div>
+                                                    </th>
+                                                )}
+                                            </Fragment>
                                         ))}
                                     </tr>
                                 </thead>
@@ -840,33 +886,48 @@ export default function Index({
                                                                   )
                                                             : undefined;
                                                     return (
-                                                        <td
-                                                            key={pno}
-                                                            className={`slot-cell text-center p-1 ${canInteract ? "can-manage" : ""}`}
-                                                        >
-                                                            {groups.length >
-                                                            0 ? (
-                                                                groups.map(
-                                                                    (g) =>
-                                                                        renderGroup(
-                                                                            g,
-                                                                            handleClick,
-                                                                        ),
-                                                                )
-                                                            ) : canInteract ? (
-                                                                <span
-                                                                    className="add-placeholder"
-                                                                    onClick={() =>
-                                                                        openCreate(
-                                                                            dow,
-                                                                            pno,
-                                                                        )
-                                                                    }
+                                                        <Fragment key={`c-${dow}-${pno}`}>
+                                                            <td
+                                                                className={`slot-cell text-center p-1 ${canInteract ? "can-manage" : ""}`}
+                                                            >
+                                                                {groups.length >
+                                                                0 ? (
+                                                                    groups.map(
+                                                                        (g) =>
+                                                                            renderGroup(
+                                                                                g,
+                                                                                handleClick,
+                                                                            ),
+                                                                    )
+                                                                ) : canInteract ? (
+                                                                    <span
+                                                                        className="add-placeholder"
+                                                                        onClick={() =>
+                                                                            openCreate(
+                                                                                dow,
+                                                                                pno,
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        + Add
+                                                                    </span>
+                                                                ) : null}
+                                                            </td>
+                                                            {breaksAfterPeriod[pno] && i === 0 && (
+                                                                <td
+                                                                    rowSpan={dayNames.length}
+                                                                    className="text-center align-middle bg-warning-subtle text-warning-emphasis fw-semibold"
+                                                                    style={{
+                                                                        writingMode: "vertical-rl",
+                                                                        transform: "rotate(180deg)",
+                                                                        letterSpacing: "2px",
+                                                                        fontSize: "0.75rem",
+                                                                    }}
                                                                 >
-                                                                    + Add
-                                                                </span>
-                                                            ) : null}
-                                                        </td>
+                                                                    BREAK ({breaksAfterPeriod[pno]})
+                                                                </td>
+                                                            )}
+                                                        </Fragment>
                                                     );
                                                 })}
                                             </tr>

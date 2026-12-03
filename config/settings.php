@@ -79,9 +79,9 @@ return [
         ],
 
         'timetable' => [
-            'label' => 'Timetable',
+            'label' => 'College Time Management',
             'icon' => 'calendar-week',
-            'description' => 'Period structure used by the timetable, availability checks and PDFs.',
+            'description' => 'Period structure and individual period timings used by the timetable, availability checks and bookings.',
             'fields' => [
                 'periods_per_day' => [
                     'label' => 'Periods per day',
@@ -105,18 +105,18 @@ return [
                     'help' => 'End of the college day (e.g. 14:00 for 2:00 PM).',
                 ],
                 'period_duration_minutes' => [
-                    'label' => 'Period length (minutes)',
+                    'label' => 'Default period length (minutes)',
                     'type' => 'number',
                     'default' => 60,
                     'rules' => ['required', 'integer', 'min:15', 'max:180'],
-                    'help' => 'Length of one period; combined with the start and end time above.',
+                    'help' => 'Default length used when auto-filling period timings.',
                 ],
                 'period_timings' => [
-                    'label' => 'Period hour allocation (9:00 to 2:00)',
-                    'type' => 'text',
-                    'default' => '09:00-10:00, 10:00-11:00, 11:00-12:00, 12:00-13:00, 13:00-14:00',
-                    'rules' => ['nullable', 'string', 'max:300'],
-                    'help' => 'Comma-separated HH:MM-HH:MM slots for resource booking periods. Leave blank to auto-generate from start/end/length.',
+                    'label' => 'Period timings (I Period, II Period, III Period...)',
+                    'type' => 'period_timings',
+                    'default' => '09:00-10:00, 10:00-11:00, 11:00-12:00, 12:00-13:00, 13:00-14:00, 14:00-15:00',
+                    'rules' => ['nullable', 'string', 'max:500', 'regex:/^(\s*\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\s*(,\s*\d{2}:\d{2}\s*-\s*\d{2}:\d{2}\s*)*)?$/'],
+                    'help' => 'Set custom start and end times for each period (e.g. I Period 09:00 to 09:50, II Period 09:50 to 10:40, III Period 10:40 to 11:25).',
                 ],
             ],
         ],

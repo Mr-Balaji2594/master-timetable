@@ -32,20 +32,65 @@ class TimetableScheduleService
     }
 
     /**
+     * Parsed per-period timings keyed by 1-based period number.
+     *
+     * @return array<int, array{period: int, start: string, end: string}>
+     */
+    public function periodTimings(): array
+    {
+        $count = $this->periodsPerDay();
+        $raw = (string) $this->settings->get('period_timings', '');
+        $parsed = [];
+
+        foreach (array_filter(array_map('trim', explode(',', $raw))) as $slot) {
+            if (preg_match('/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})$/', $slot, $m)) {
+                $parsed[] = ['start' => $m[1], 'end' => $m[2]];
+            }
+        }
+
+        $timings = [];
+        $duration = $this->durationMinutes();
+        $cursor = Carbon::parse('2000-01-01 '.$this->startTime());
+
+        for ($p = 1; $p <= $count; $p++) {
+            if (isset($parsed[$p - 1])) {
+                $start = $parsed[$p - 1]['start'];
+                $end = $parsed[$p - 1]['end'];
+                $cursor = Carbon::parse('2000-01-01 '.$end);
+            } else {
+                $start = $cursor->format('H:i');
+                $cursor = $cursor->copy()->addMinutes($duration);
+                $end = $cursor->format('H:i');
+            }
+
+            $timings[$p] = [
+                'period' => $p,
+                'start' => $start,
+                'end' => $end,
+            ];
+        }
+
+        return $timings;
+    }
+
+    /**
      * Map a date/time to the timetable period it falls in.
      */
     public function periodFor(Carbon $dateTime): int
     {
-        $start = Carbon::parse($dateTime->format('Y-m-d').' '.$this->startTime());
-        $minutes = (int) floor(($dateTime->getTimestamp() - $start->getTimestamp()) / 60);
+        $clock = $dateTime->format('H:i');
+        $timings = $this->periodTimings();
 
-        if ($minutes < 0) {
-            return 1;
+        foreach ($timings as $periodNo => $slot) {
+            if ($clock < $slot['start']) {
+                return $periodNo;
+            }
+            if ($clock >= $slot['start'] && $clock < $slot['end']) {
+                return $periodNo;
+            }
         }
 
-        $period = intdiv($minutes, $this->durationMinutes()) + 1;
-
-        return max(1, min($this->periodsPerDay(), $period));
+        return $this->periodsPerDay();
     }
 
     /**
