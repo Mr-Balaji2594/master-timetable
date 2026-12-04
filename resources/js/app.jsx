@@ -1,6 +1,7 @@
 import { createInertiaApp, router } from '@inertiajs/react'
 import { createRoot } from 'react-dom/client'
 import { Buffer } from 'buffer'
+import '../css/shadcn-ui.css'
 import TopLoader from './Components/TopLoader'
 import { showError } from './Helpers/sweetAlert'
 
@@ -17,6 +18,7 @@ router.on('invalid', (event) => {
 })
 
 router.on('exception', (event) => {
+    console.error('Inertia request exception:', event.detail)
     event.preventDefault()
     showError('A network or server error occurred. Please try again.')
 })

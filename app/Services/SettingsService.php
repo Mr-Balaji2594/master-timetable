@@ -12,6 +12,10 @@ class SettingsService
 {
     private const CACHE_KEY = 'app.settings.values';
 
+    private ?array $resolvedStored = null;
+
+    private ?array $resolvedAll = null;
+
     /**
      * Flattened field definitions keyed by setting name.
      *
@@ -37,6 +41,10 @@ class SettingsService
      */
     public function all(): array
     {
+        if ($this->resolvedAll !== null) {
+            return $this->resolvedAll;
+        }
+
         $stored = $this->stored();
 
         $values = [];
@@ -60,7 +68,7 @@ class SettingsService
             $values[$key] = $this->cast($raw, $field['type'] ?? 'text');
         }
 
-        return $values;
+        return $this->resolvedAll = $values;
     }
 
     public function get(string $key, mixed $default = null): mixed
@@ -154,6 +162,8 @@ class SettingsService
             'institution_short_name' => $this->get('institution_short_name'),
             'academic_year' => $this->get('academic_year'),
             'academic_semester' => $this->get('academic_semester', 'Odd'),
+            'auto_promote_batches' => (bool) $this->get('auto_promote_batches', true),
+            'academic_year_start_month' => (int) $this->get('academic_year_start_month', 6),
             'periods_per_day' => $this->get('periods_per_day', 6),
             'period_start_time' => $this->get('period_start_time', '09:00'),
             'college_end_time' => $this->get('college_end_time', '14:00'),
@@ -205,6 +215,8 @@ class SettingsService
             }
         });
 
+        $this->resolvedStored = null;
+        $this->resolvedAll = null;
         Cache::forget(self::CACHE_KEY);
         $this->applyToConfig();
     }
@@ -226,6 +238,40 @@ class SettingsService
         if (is_string($name) && $name !== '') {
             config(['app.name' => $name]);
         }
+
+        $mailer = $this->get('mail_mailer');
+        $mailHost = $this->get('mail_host');
+
+        if (is_string($mailer) && $mailer !== '' && ($mailer !== 'smtp' || (is_string($mailHost) && $mailHost !== ''))) {
+            config(['mail.default' => $mailer]);
+
+            if ($mailer === 'smtp') {
+                $scheme = strtolower((string) $this->get('mail_scheme'));
+                $dsnScheme = match ($scheme) {
+                    'tls', 'starttls' => 'smtp',
+                    'ssl', 'smtps' => 'smtps',
+                    'none', '' => null,
+                    default => $scheme,
+                };
+                config([
+                    'mail.mailers.smtp.host' => $mailHost,
+                    'mail.mailers.smtp.port' => (int) $this->get('mail_port', 587),
+                    'mail.mailers.smtp.scheme' => $dsnScheme,
+                    'mail.mailers.smtp.username' => $this->get('mail_username') ?: null,
+                    'mail.mailers.smtp.password' => $this->get('mail_password') ?: null,
+                ]);
+            }
+
+            $fromAddress = $this->get('mail_from_address');
+            if (is_string($fromAddress) && $fromAddress !== '') {
+                config(['mail.from.address' => $fromAddress]);
+            }
+
+            $fromName = $this->get('mail_from_name');
+            if (is_string($fromName) && $fromName !== '') {
+                config(['mail.from.name' => $fromName]);
+            }
+        }
     }
 
     /**
@@ -233,14 +279,24 @@ class SettingsService
      */
     private function stored(): array
     {
+        if ($this->resolvedStored !== null) {
+            return $this->resolvedStored;
+        }
+
         try {
+            $cached = Cache::get(self::CACHE_KEY);
+            if (is_array($cached)) {
+                return $this->resolvedStored = $cached;
+            }
+
             if (! \Illuminate\Support\Facades\Schema::hasTable('settings')) {
                 return [];
             }
 
-            return Cache::rememberForever(self::CACHE_KEY, function () {
-                return Setting::query()->pluck('value', 'key')->all();
-            });
+            $fresh = Setting::query()->pluck('value', 'key')->all();
+            Cache::forever(self::CACHE_KEY, $fresh);
+
+            return $this->resolvedStored = $fresh;
         } catch (Throwable) {
             return [];
         }

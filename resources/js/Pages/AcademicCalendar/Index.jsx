@@ -1,11 +1,14 @@
 import { Head, router } from "@inertiajs/react";
-import { Badge, Button, Card, Col, Form, InputGroup, Modal, Row } from "react-bootstrap";
+import { Button, Col, Form, InputGroup, Modal, Row } from "react-bootstrap";
 import { useEffect, useMemo, useRef, useState } from "react";
 import FullCalendar from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import listPlugin from "@fullcalendar/list";
 import interactionPlugin from "@fullcalendar/interaction";
 import Select2 from "../../Components/Select2";
+import { ShadcnBadge } from "../../Components/ui/badge";
+import { ShadcnButton } from "../../Components/ui/button";
+import { ShadcnCard, CardContent } from "../../Components/ui/card";
 import AuthenticatedLayout from "../../Layouts/Authenticated";
 
 const MONTH_NAMES = [
@@ -215,8 +218,8 @@ export default function Index({ years, academicYear, session, calendar }) {
         <AuthenticatedLayout>
             <Head title="Academic Calendar - Master Timetable" />
 
-            <Card id="print-area" className="border-0 shadow-sm">
-                <Card.Body>
+            <ShadcnCard id="print-area">
+                <CardContent className="pt-4">
                     <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
                         <div>
                             <h5 className="mb-1">
@@ -231,23 +234,23 @@ export default function Index({ years, academicYear, session, calendar }) {
                         </div>
                         <div className="d-flex align-items-center gap-2 no-print">
                             {typeFilter !== "all" && (
-                                <Button
+                                <ShadcnButton
                                     size="sm"
-                                    variant="outline-secondary"
+                                    variant="outline"
                                     onClick={() => setTypeFilter("all")}
                                 >
                                     <i className="bi bi-x-circle me-1"></i>
                                     Clear Filter
-                                </Button>
+                                </ShadcnButton>
                             )}
-                            <Button
+                            <ShadcnButton
                                 size="sm"
-                                variant="outline-primary"
+                                variant="outline"
                                 onClick={() => window.print()}
                             >
                                 <i className="bi bi-printer me-1"></i>
                                 Print
-                            </Button>
+                            </ShadcnButton>
                         </div>
                     </div>
 
@@ -303,13 +306,13 @@ export default function Index({ years, academicYear, session, calendar }) {
 
                     <Row className="mb-3 g-3">
                         <Col md={4}>
-                            <Card
-                                className={`ac-summary-card border-0 ${typeFilter === "working" ? "ac-card-active" : ""}`}
+                            <ShadcnCard
+                                className={`ac-summary-card ${typeFilter === "working" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("working")}
                                 role="button"
                                 title="Click to filter working days"
                             >
-                                <Card.Body className="d-flex align-items-center gap-3 py-3">
+                                <CardContent className="d-flex align-items-center gap-3 py-3 pt-3">
                                     <div className="ac-summary-icon ac-working">
                                         <i className="bi bi-check2-circle"></i>
                                     </div>
@@ -321,17 +324,17 @@ export default function Index({ years, academicYear, session, calendar }) {
                                             {summary.working}
                                         </div>
                                     </div>
-                                </Card.Body>
-                            </Card>
+                                </CardContent>
+                            </ShadcnCard>
                         </Col>
                         <Col xs={6} md={4}>
-                            <Card
-                                className={`ac-summary-card border-0 ${typeFilter === "nonworking" ? "ac-card-active" : ""}`}
+                            <ShadcnCard
+                                className={`ac-summary-card ${typeFilter === "nonworking" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("nonworking")}
                                 role="button"
                                 title="Click to filter non-working days"
                             >
-                                <Card.Body className="d-flex align-items-center gap-3 py-3">
+                                <CardContent className="d-flex align-items-center gap-3 py-3 pt-3">
                                     <div className="ac-summary-icon ac-nonworking">
                                         <i className="bi bi-slash-circle"></i>
                                     </div>
@@ -343,17 +346,17 @@ export default function Index({ years, academicYear, session, calendar }) {
                                             {summary.nonWorking}
                                         </div>
                                     </div>
-                                </Card.Body>
-                            </Card>
+                                </CardContent>
+                            </ShadcnCard>
                         </Col>
                         <Col xs={6} md={4}>
-                            <Card
-                                className={`ac-summary-card border-0 ${typeFilter === "holiday" ? "ac-card-active" : ""}`}
+                            <ShadcnCard
+                                className={`ac-summary-card ${typeFilter === "holiday" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("holiday")}
                                 role="button"
                                 title="Click to filter holidays & events"
                             >
-                                <Card.Body className="d-flex align-items-center gap-3 py-3">
+                                <CardContent className="d-flex align-items-center gap-3 py-3 pt-3">
                                     <div className="ac-summary-icon ac-holiday">
                                         <i className="bi bi-stars"></i>
                                     </div>
@@ -365,8 +368,8 @@ export default function Index({ years, academicYear, session, calendar }) {
                                             {summary.holidays}
                                         </div>
                                     </div>
-                                </Card.Body>
-                            </Card>
+                                </CardContent>
+                            </ShadcnCard>
                         </Col>
                     </Row>
 
@@ -447,8 +450,8 @@ export default function Index({ years, academicYear, session, calendar }) {
                             }}
                         />
                     </div>
-                </Card.Body>
-            </Card>
+                </CardContent>
+            </ShadcnCard>
 
             <Modal
                 show={Boolean(selectedDay)}
@@ -468,17 +471,17 @@ export default function Index({ years, academicYear, session, calendar }) {
                                 <strong>
                                     {formatDisplayDate(selectedDay.calendar_date)}
                                 </strong>
-                                <Badge
-                                    bg={
+                                <ShadcnBadge
+                                    variant={
                                         selectedDay.is_working_day
                                             ? "success"
-                                            : "danger"
+                                            : "destructive"
                                     }
                                 >
                                     {selectedDay.is_working_day
                                         ? "Working Day"
                                         : "Non-Working"}
-                                </Badge>
+                                </ShadcnBadge>
                             </div>
                             <hr className="my-1" />
                             <div>

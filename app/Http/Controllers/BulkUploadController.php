@@ -35,6 +35,13 @@ class BulkUploadController extends Controller
                 'subjects' => ['name', 'code', 'department', 'credits', 'lecture_hours_per_week', 'year', 'sem', 'sem_mode', 'is_common'],
                 'timetable' => ['class', 'subject', 'employee', 'day_of_week', 'period_no', 'semester', 'room_no'],
             ],
+            'requiredColumns' => [
+                'departments' => $this->requiredColumns('departments'),
+                'employees' => $this->requiredColumns('employees'),
+                'classes' => $this->requiredColumns('classes'),
+                'subjects' => $this->requiredColumns('subjects'),
+                'timetable' => $this->requiredColumns('timetable'),
+            ],
         ]);
     }
 
@@ -52,7 +59,7 @@ class BulkUploadController extends Controller
         ]);
 
         $file = request()->file('file');
-        $delimiter = $this->detectDelimiter($file->getClientOriginalExtension());
+        $delimiter = $this->detectDelimiter($file->getPathname(), strtolower($file->getClientOriginalExtension()));
 
         $handle = fopen($file->getPathname(), 'r');
         $header = fgetcsv($handle, 0, $delimiter);
@@ -61,7 +68,10 @@ class BulkUploadController extends Controller
             return redirect()->back()->with('error', 'Invalid or empty file');
         }
 
-        $header = array_map('trim', $header);
+        // Strip UTF-8 BOM from first header cell (common in Excel CSV exports).
+        $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string) $header[0]);
+        $header = array_map(fn ($h) => trim((string) $h), $header);
+
         $required = $this->requiredColumns($data['type']);
         $missing = array_diff($required, $header);
         if ($missing) {
@@ -71,6 +81,7 @@ class BulkUploadController extends Controller
 
         $skipDuplicates = filter_var($data['skip_duplicates'] ?? true, FILTER_VALIDATE_BOOLEAN);
         $imported = 0;
+        $updated = 0;
         $skipped = 0;
         $errors = [];
 
@@ -78,20 +89,37 @@ class BulkUploadController extends Controller
         DB::beginTransaction();
         try {
             $line = 1;
+            $headerCount = count($header);
             while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
                 $line++;
-                $row = array_map('trim', $row);
+                $row = array_map(fn ($v) => trim((string) ($v ?? '')), $row);
+
+                // Skip completely blank lines
+                if (count(array_filter($row, fn ($v) => $v !== '')) === 0) {
+                    continue;
+                }
+
+                if (count($row) < $headerCount) {
+                    $row = array_pad($row, $headerCount, '');
+                } elseif (count($row) > $headerCount) {
+                    $row = array_slice($row, 0, $headerCount);
+                }
+
                 $record = array_combine($header, $row);
 
                 try {
-                    $result = $this->importRecord($data['type'], $record);
+                    $result = $this->importRecord($data['type'], $record, $skipDuplicates);
                     if ($result === 'skipped') {
                         $skipped++;
+                    } elseif ($result === 'updated') {
+                        $updated++;
                     } else {
                         $imported++;
                     }
                 } catch (\Illuminate\Validation\ValidationException $e) {
                     $errors[] = 'Row ' . $line . ': ' . implode(', ', $e->validator->errors()->all());
+                } catch (\DomainException $e) {
+                    $errors[] = 'Row ' . $line . ': ' . $e->getMessage();
                 } catch (\Throwable $e) {
                     report($e);
                     $errors[] = 'Row ' . $line . ': Could not import this row.';
@@ -108,20 +136,32 @@ class BulkUploadController extends Controller
         DB::enableQueryLog();
         fclose($handle);
 
-        audit_log('bulk_import', "Imported {$imported} {$data['type']} records");
+        audit_log('bulk_import', "Imported {$imported}, updated {$updated}, skipped {$skipped} {$data['type']} record(s)");
 
-        $message = "Imported {$imported} {$data['type']} record(s).";
+        $parts = ["Imported {$imported} {$data['type']} record(s)."];
+        if ($updated) {
+            $parts[] = "Updated {$updated} existing record(s).";
+        }
         if ($skipped) {
-            $message .= " Skipped {$skipped} duplicate(s).";
+            $parts[] = "Skipped {$skipped} duplicate(s).";
         }
         if ($errors) {
-            $message .= ' Errors: ' . implode(' | ', array_slice($errors, 0, 10));
+            $parts[] = count($errors) . ' row(s) had errors.';
         }
 
-        return redirect()->back()->with('success', $message);
+        return redirect()->back()
+            ->with($imported > 0 || $updated > 0 || empty($errors) ? 'success' : 'error', implode(' ', $parts))
+            ->with('bulkResult', [
+                'entity' => $data['type'],
+                'imported' => $imported,
+                'updated' => $updated,
+                'skipped' => $skipped,
+                'errors' => array_slice($errors, 0, 25),
+                'totalErrors' => count($errors),
+            ]);
     }
 
-    private function detectDelimiter(string $extension): string
+    private function detectDelimiter(string $path, string $extension): string
     {
         if ($extension === 'tsv') {
             return "\t";
@@ -129,8 +169,7 @@ class BulkUploadController extends Controller
         if ($extension === 'csv') {
             return ',';
         }
-        // .txt: auto-detect tab vs comma from the first line
-        $handle = fopen(request()->file('file')->getPathname(), 'r');
+        $handle = fopen($path, 'r');
         $first = fgets($handle);
         fclose($handle);
         $tabs = substr_count((string) $first, "\t");
@@ -150,20 +189,23 @@ class BulkUploadController extends Controller
         };
     }
 
-    private function importRecord(string $type, array $record): string
+    private function importRecord(string $type, array $record, bool $skipDuplicates): string
     {
         return match ($type) {
-            'departments' => $this->importDepartment($record),
-            'employees' => $this->importEmployee($record),
-            'classes' => $this->importClass($record),
-            'subjects' => $this->importSubject($record),
-            'timetable' => $this->importTimetable($record),
+            'departments' => $this->importDepartment($record, $skipDuplicates),
+            'employees' => $this->importEmployee($record, $skipDuplicates),
+            'classes' => $this->importClass($record, $skipDuplicates),
+            'subjects' => $this->importSubject($record, $skipDuplicates),
+            'timetable' => $this->importTimetable($record, $skipDuplicates),
         };
     }
 
     private function resolveDepartment(string $value): Department
     {
         $value = trim($value);
+        if ($value === '') {
+            throw new \DomainException('Department is required.');
+        }
 
         if (array_key_exists($value, $this->departmentCache)) {
             $cached = $this->departmentCache[$value];
@@ -175,7 +217,7 @@ class BulkUploadController extends Controller
         }
 
         if (!$cached) {
-            throw new \Exception("Department '{$value}' not found");
+            throw new \DomainException("Department '{$value}' not found.");
         }
 
         return $cached;
@@ -208,142 +250,218 @@ class BulkUploadController extends Controller
         return $this->employeeCache[$key];
     }
 
-    private function importDepartment(array $record): string
+    private function importDepartment(array $record, bool $skipDuplicates): string
     {
         $name = trim($record['name']);
-        $existing = Department::where('name', $name)->first();
-        if ($existing) {
-            return 'skipped';
+        if ($name === '') {
+            throw new \DomainException('Department name is required.');
         }
 
-        Department::create([
+        $existing = Department::where('name', $name)->first();
+        $payload = [
             'name' => $name,
             'code' => trim($record['code'] ?? '') ?: strtoupper(substr($name, 0, 3)),
-            'branch_code' => $record['branch_code'] ?? null,
-            'staff_count' => $record['staff_count'] ?? null,
-        ]);
+            'branch_code' => ($record['branch_code'] ?? '') !== '' ? $record['branch_code'] : null,
+            'staff_count' => ($record['staff_count'] ?? '') !== '' ? (int) $record['staff_count'] : null,
+        ];
+
+        if ($existing) {
+            if ($skipDuplicates) {
+                return 'skipped';
+            }
+            $existing->update($payload);
+            return 'updated';
+        }
+
+        Department::create($payload);
         return 'created';
     }
 
-    private function importEmployee(array $record): string
+    private function importEmployee(array $record, bool $skipDuplicates): string
     {
         $empId = trim($record['emp_id']);
+        $name = trim($record['name']);
+        if ($empId === '' || $name === '') {
+            throw new \DomainException('emp_id and name are required.');
+        }
+
         $existing = Employee::where('emp_id', $empId)->first();
-        if ($existing) {
+        if ($existing && $skipDuplicates) {
             return 'skipped';
         }
 
         $dept = $this->resolveDepartment($record['department']);
 
-        $role = $record['role'] ?? 'staff';
+        $role = trim((string) ($record['role'] ?? '')) ?: 'staff';
         if (!array_key_exists($role, Employee::ROLE_LEVELS)) {
-            throw new \Exception("Invalid role '{$role}'");
+            throw new \DomainException("Invalid role '{$role}'.");
         }
 
-        // Never fall back to a shared, guessable default. An empty password
-        // cell yields a per-account random secret that nobody knows, so the
-        // admin mints a real one through the reset-password flow instead.
-        $password = trim((string) ($record['password'] ?? ''));
-        if ($password === '') {
-            $password = bin2hex(random_bytes(16));
-        } else {
-            $validator = Validator::make(['password' => $password], ['password' => ['required', 'string', new StrongPassword]]);
-            if ($validator->fails()) {
-                throw new \Exception('Password for ' . $empId . ': ' . $validator->errors()->first('password'));
-            }
+        $mode = trim((string) ($record['mode'] ?? '')) ?: 'permanent';
+        if (!in_array($mode, ['permanent', 'temporary', 'contract'], true)) {
+            throw new \DomainException("Invalid mode '{$mode}' (use permanent, temporary, or contract).");
         }
 
-        Employee::create([
+        $payload = [
             'emp_id' => $empId,
             'department_id' => $dept->id,
-            'name' => trim($record['name']),
-            'designation' => $record['designation'] ?? null,
-            'mode' => $record['mode'] ?? 'permanent',
+            'name' => $name,
+            'designation' => trim((string) ($record['designation'] ?? '')),
+            'mode' => $mode,
             'role' => $role,
-            'email' => $record['email'] ?? null,
-            'phone' => $record['phone'] ?? null,
-            'password' => Hash::make($password),
-            'is_active' => filter_var($record['is_active'] ?? true, FILTER_VALIDATE_BOOLEAN),
-            'must_change_password' => true,
-        ]);
+            'email' => ($record['email'] ?? '') !== '' ? $record['email'] : null,
+            'phone' => ($record['phone'] ?? '') !== '' ? $record['phone'] : null,
+            'is_active' => ($record['is_active'] ?? '') !== ''
+                ? filter_var($record['is_active'], FILTER_VALIDATE_BOOLEAN)
+                : true,
+        ];
+
+        $password = trim((string) ($record['password'] ?? ''));
+        if ($password !== '') {
+            $validator = Validator::make(['password' => $password], ['password' => ['required', 'string', new StrongPassword]]);
+            if ($validator->fails()) {
+                throw new \DomainException('Password for ' . $empId . ': ' . $validator->errors()->first('password'));
+            }
+            $payload['password'] = Hash::make($password);
+            $payload['must_change_password'] = true;
+        }
+
+        if ($existing) {
+            $existing->update($payload);
+            return 'updated';
+        }
+
+        if ($password === '') {
+            $payload['password'] = Hash::make(bin2hex(random_bytes(16)));
+            $payload['must_change_password'] = true;
+        }
+
+        Employee::create($payload);
         return 'created';
     }
 
-    private function importClass(array $record): string
+    private function importClass(array $record, bool $skipDuplicates): string
     {
         $dept = $this->resolveDepartment($record['department']);
         $name = trim($record['name']);
+        if ($name === '') {
+            throw new \DomainException('Class name is required.');
+        }
 
         $existing = SchoolClass::where('name', $name)
             ->where('department_id', $dept->id)
             ->first();
-        if ($existing) {
+        if ($existing && $skipDuplicates) {
             return 'skipped';
         }
 
-        SchoolClass::create([
+        $programType = strtoupper(trim((string) ($record['program_type'] ?? ''))) ?: 'UG';
+        if (!in_array($programType, ['UG', 'PG'], true)) {
+            $programType = 'UG';
+        }
+
+        $batchYear = trim((string) ($record['batch_year'] ?? ''));
+        $year = trim((string) ($record['year'] ?? ''));
+        if ($year === '' && $batchYear !== '') {
+            $year = SchoolClass::resolveAcademicYear($batchYear, $programType) ?? '';
+        }
+
+        $payload = [
             'name' => $name,
             'department_id' => $dept->id,
-            'program_type' => $record['program_type'] ?? 'UG',
-            'batch_year' => $record['batch_year'] ?? null,
-            'year' => $record['year'] ?? null,
-            'block' => $record['block'] ?? null,
-            'floor' => $record['floor'] ?? null,
-        ]);
+            'program_type' => $programType,
+            'batch_year' => $batchYear,
+            'year' => $year !== '' ? $year : null,
+            'block' => ($record['block'] ?? '') !== '' ? $record['block'] : null,
+            'floor' => ($record['floor'] ?? '') !== '' ? $record['floor'] : null,
+        ];
+
+        if ($existing) {
+            $existing->update($payload);
+            return 'updated';
+        }
+
+        SchoolClass::create($payload);
         return 'created';
     }
 
-    private function importSubject(array $record): string
+    private function importSubject(array $record, bool $skipDuplicates): string
     {
         $dept = $this->resolveDepartment($record['department']);
         $code = trim($record['code']);
+        $name = trim($record['name']);
+        if ($code === '' || $name === '') {
+            throw new \DomainException('Subject name and code are required.');
+        }
 
         $existing = Subject::where('code', $code)->first();
-        if ($existing) {
+        if ($existing && $skipDuplicates) {
             return 'skipped';
         }
 
-        Subject::create([
-            'name' => trim($record['name']),
+        $payload = [
+            'name' => $name,
             'code' => $code,
             'department_id' => $dept->id,
-            'credits' => $record['credits'] ?? null,
-            'lecture_hours_per_week' => $record['lecture_hours_per_week'] ?? null,
-            'year' => $record['year'] ?? null,
-            'sem' => $record['sem'] ?? null,
-            'sem_mode' => $record['sem_mode'] ?? null,
+            'credits' => ($record['credits'] ?? '') !== '' ? (int) $record['credits'] : null,
+            'lecture_hours_per_week' => ($record['lecture_hours_per_week'] ?? '') !== '' ? (int) $record['lecture_hours_per_week'] : null,
+            'year' => ($record['year'] ?? '') !== '' ? $record['year'] : null,
+            'sem' => ($record['sem'] ?? '') !== '' ? $record['sem'] : null,
+            'sem_mode' => ($record['sem_mode'] ?? '') !== '' ? $record['sem_mode'] : null,
             'is_common' => filter_var($record['is_common'] ?? false, FILTER_VALIDATE_BOOLEAN),
-        ]);
+        ];
+
+        if ($existing) {
+            $existing->update($payload);
+            return 'updated';
+        }
+
+        Subject::create($payload);
         return 'created';
     }
 
-    private function importTimetable(array $record): string
+    private function importTimetable(array $record, bool $skipDuplicates): string
     {
         $class = $this->findClass($record['class']);
         if (!$class) {
-            throw new \Exception("Class '{$record['class']}' not found");
+            throw new \DomainException("Class '{$record['class']}' not found.");
         }
         $subject = $this->findSubject($record['subject']);
         if (!$subject) {
-            throw new \Exception("Subject '{$record['subject']}' not found");
+            throw new \DomainException("Subject '{$record['subject']}' not found.");
         }
         $employee = $this->findEmployee($record['employee']);
         if (!$employee) {
-            throw new \Exception("Employee '{$record['employee']}' not found");
+            throw new \DomainException("Employee '{$record['employee']}' not found.");
         }
 
         $day = $this->normalizeDay($record['day_of_week']);
         $period = (int) trim($record['period_no']);
-
-        $slotKey = $class->id . '|' . $day . '|' . $period;
-        if (!array_key_exists($slotKey, $this->slotExistsCache)) {
-            $this->slotExistsCache[$slotKey] = TimetableSlot::where('class_id', $class->id)
-                ->where('day_of_week', $day)
-                ->where('period_no', $period)
-                ->exists();
+        if ($period < 1 || $period > 12) {
+            throw new \DomainException("Invalid period_no '{$record['period_no']}' (must be 1-12).");
         }
-        if ($this->slotExistsCache[$slotKey]) {
-            return 'skipped';
+
+        $semester = trim((string) ($record['semester'] ?? '')) ?: setting('academic_semester', 'Odd');
+        $slotKey = $class->id . '|' . $day . '|' . $period . '|' . $semester;
+
+        $existing = TimetableSlot::where('class_id', $class->id)
+            ->where('day_of_week', $day)
+            ->where('period_no', $period)
+            ->forActiveSemester($semester)
+            ->first();
+
+        if ($existing) {
+            if ($skipDuplicates) {
+                $this->slotExistsCache[$slotKey] = true;
+                return 'skipped';
+            }
+            $existing->update([
+                'subject_id' => $subject->id,
+                'employee_id' => $employee->id,
+                'room_no' => ($record['room_no'] ?? '') !== '' ? $record['room_no'] : null,
+                'status' => 'approved',
+            ]);
+            return 'updated';
         }
 
         TimetableSlot::create([
@@ -352,8 +470,9 @@ class BulkUploadController extends Controller
             'employee_id' => $employee->id,
             'day_of_week' => $day,
             'period_no' => $period,
-            'semester' => $record['semester'] ?? null,
-            'room_no' => $record['room_no'] ?? null,
+            'semester' => $semester,
+            'room_no' => ($record['room_no'] ?? '') !== '' ? $record['room_no'] : null,
+            'status' => 'approved',
         ]);
 
         $this->slotExistsCache[$slotKey] = true;
@@ -374,7 +493,7 @@ class BulkUploadController extends Controller
             'sat' => 6, 'saturday' => 6,
         ];
         if (!isset($map[$day])) {
-            throw new \Exception("Invalid day '{$day}' (use 1-6 or Mon-Sat)");
+            throw new \DomainException("Invalid day '{$day}' (use 1-6 or Mon-Sat).");
         }
         return $map[$day];
     }

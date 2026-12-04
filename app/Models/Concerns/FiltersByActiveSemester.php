@@ -27,18 +27,21 @@ trait FiltersByActiveSemester
             return $query;
         }
 
-        $column = $this->getSemesterColumn();
+        $column = $query->qualifyColumn($this->getSemesterColumn());
+
+        $lower = strtolower($semester);
+        $variants = array_values(array_unique([$semester, $lower, ucfirst($lower)]));
 
         // Legacy untagged rows (NULL / empty) belong to Odd until backfilled.
-        if (strtolower($semester) === 'odd') {
-            return $query->where(function (Builder $q) use ($column) {
+        if ($lower === 'odd') {
+            return $query->where(function (Builder $q) use ($column, $variants) {
                 $q->whereNull($column)
                     ->orWhere($column, '')
-                    ->orWhereRaw("LOWER({$column}) = 'odd'");
+                    ->orWhereIn($column, $variants);
             });
         }
 
-        return $query->whereRaw("LOWER({$column}) = ?", [strtolower($semester)]);
+        return $query->whereIn($column, $variants);
     }
 
     protected function getSemesterColumn(): string

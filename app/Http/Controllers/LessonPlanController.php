@@ -5,11 +5,10 @@ namespace App\Http\Controllers;
 use App\Models\AcademicCalendar;
 use App\Models\Employee;
 use App\Models\LessonPlan;
-use App\Models\SchoolClass;
-use App\Models\Subject;
-use App\Models\TimetableSlot;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 
@@ -20,85 +19,144 @@ class LessonPlanController extends Controller
         $user = Auth::user();
 
         $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            ? Employee::where('department_id', $user->department_id)->pluck('id')->all()
             : null;
 
-        $plans = LessonPlan::select([
-                'id', 'employee_id', 'class_id', 'subject_id',
-                'day', 'period', 'period_to', 'semester', 'topic', 'description',
-                'unit', 'plan_date', 'status',
-                'hod_approved_by', 'hod_approved_at',
-                'principal_approved_by', 'principal_approved_at',
-            ])
-            ->with([
-                'employee:id,emp_id,name',
-                'class:id,name,department_id,year',
-                'class.department:id,name',
-                'subject:id,name,code',
-                'hodApprover:id,name',
-                'principalApprover:id,name',
-                'combinedClasses:id,name,department_id,year',
-                'combinedClasses.department:id,name',
-            ])
-            ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
-                $q->where('employee_id', $user->id)
+        $rows = LessonPlan::query()
+            ->when($user->isStaff(), fn ($q) => $q->where('lesson_plans.employee_id', $user->id))
+            ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
+                $q->where('lesson_plans.employee_id', $user->id)
                     ->orWhere(function ($w) use ($deptEmployeeIds) {
-                        $w->whereIn('employee_id', $deptEmployeeIds)
-                            ->where(fn($s) => $s->whereNull('status')->orWhere('status', 'pending_hod'));
+                        $w->whereIn('lesson_plans.employee_id', $deptEmployeeIds)
+                            ->where(fn ($s) => $s->whereNull('lesson_plans.status')->orWhere('lesson_plans.status', 'pending_hod'));
                     });
             }))
-            ->when($user->isPrincipal(), fn($q) => $q->where(function ($q) use ($user) {
-                $q->where('employee_id', $user->id)
-                    ->orWhere('status', 'pending_principal');
+            ->when($user->isPrincipal(), fn ($q) => $q->where(function ($q) use ($user) {
+                $q->where('lesson_plans.employee_id', $user->id)
+                    ->orWhere('lesson_plans.status', 'pending_principal');
             }))
             ->forActiveSemester()
-            ->orderByDesc('plan_date')
+            ->leftJoin('employees as emp', 'emp.id', '=', 'lesson_plans.employee_id')
+            ->leftJoin('classes as cls', 'cls.id', '=', 'lesson_plans.class_id')
+            ->leftJoin('departments as cls_dept', 'cls_dept.id', '=', 'cls.department_id')
+            ->leftJoin('subjects as sub', 'sub.id', '=', 'lesson_plans.subject_id')
+            ->leftJoin('employees as hod_emp', 'hod_emp.id', '=', 'lesson_plans.hod_approved_by')
+            ->leftJoin('employees as pri_emp', 'pri_emp.id', '=', 'lesson_plans.principal_approved_by')
+            ->orderByDesc('lesson_plans.plan_date')
             ->limit(500)
-            ->get()
-            ->map(fn($p) => [
-                'id' => $p->id,
-                'employee_id' => $p->employee_id,
-                'class_id' => $p->class_id,
-                'subject_id' => $p->subject_id,
-                'day' => $p->day,
-                'period' => $p->period,
-                'period_to' => $p->period_to,
-                'semester' => $p->semester,
-                'topic' => $p->topic,
-                'description' => $p->description,
-                'unit' => $p->unit,
-                'plan_date' => $p->plan_date?->format('Y-m-d'),
-                'status' => $p->status,
-                'hod_approved_by' => $p->hod_approved_by,
-                'hod_approved_at' => $p->hod_approved_at?->format('d/m/Y H:i:s'),
-                'principal_approved_by' => $p->principal_approved_by,
-                'principal_approved_at' => $p->principal_approved_at?->format('d/m/Y H:i:s'),
-                'employee' => $p->employee ? ['id' => $p->employee->id, 'emp_id' => $p->employee->emp_id, 'name' => $p->employee->name] : null,
-                'class' => $p->class ? ['id' => $p->class->id, 'name' => $p->class->name, 'department' => $p->class->department ? ['name' => $p->class->department->name] : null, 'year' => $p->class->year] : null,
-                'combined_classes' => $p->combinedClasses->map(fn($c) => [
-                    'id' => $c->id,
-                    'name' => $c->name,
-                    'department' => $c->department ? ['name' => $c->department->name] : null,
-                    'year' => $c->year,
-                ])->values(),
-                'subject' => $p->subject ? ['id' => $p->subject->id, 'name' => $p->subject->name, 'code' => $p->subject->code] : null,
-                'hod_approver' => $p->hodApprover ? ['id' => $p->hodApprover->id, 'name' => $p->hodApprover->name] : null,
-                'principal_approver' => $p->principalApprover ? ['id' => $p->principalApprover->id, 'name' => $p->principalApprover->name] : null,
+            ->toBase()
+            ->get([
+                'lesson_plans.id',
+                'lesson_plans.employee_id',
+                'lesson_plans.class_id',
+                'lesson_plans.subject_id',
+                'lesson_plans.day',
+                'lesson_plans.period',
+                'lesson_plans.period_to',
+                'lesson_plans.semester',
+                'lesson_plans.topic',
+                'lesson_plans.description',
+                'lesson_plans.unit',
+                'lesson_plans.plan_date',
+                'lesson_plans.status',
+                'lesson_plans.hod_approved_by',
+                'lesson_plans.hod_approved_at',
+                'lesson_plans.principal_approved_by',
+                'lesson_plans.principal_approved_at',
+                'emp.emp_id as emp_code',
+                'emp.name as emp_name',
+                'cls.name as class_name',
+                'cls.year as class_year',
+                'cls_dept.name as class_dept_name',
+                'sub.name as subject_name',
+                'sub.code as subject_code',
+                'hod_emp.name as hod_name',
+                'pri_emp.name as pri_name',
             ]);
 
-        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
-        $subjects = Subject::with('department:id,name')->orderBy('name')->get(['id', 'name', 'code', 'department_id']);
+        $planIds = $rows->pluck('id')->all();
+        $combinedByPlan = [];
+
+        if ($planIds !== []) {
+            $combinedRows = DB::table('lesson_plan_classes as lpc')
+                ->join('classes as c', 'c.id', '=', 'lpc.class_id')
+                ->leftJoin('departments as d', 'd.id', '=', 'c.department_id')
+                ->whereIn('lpc.lesson_plan_id', $planIds)
+                ->get([
+                    'lpc.lesson_plan_id',
+                    'c.id',
+                    'c.name',
+                    'c.year',
+                    'd.name as dept_name',
+                ]);
+
+            foreach ($combinedRows as $c) {
+                $combinedByPlan[$c->lesson_plan_id][] = [
+                    'id' => (int) $c->id,
+                    'name' => $c->name,
+                    'department' => $c->dept_name !== null ? ['name' => $c->dept_name] : null,
+                    'year' => $c->year,
+                ];
+            }
+        }
+
+        $plans = $rows->map(fn ($p) => [
+            'id' => (int) $p->id,
+            'employee_id' => (int) $p->employee_id,
+            'class_id' => $p->class_id !== null ? (int) $p->class_id : null,
+            'subject_id' => $p->subject_id !== null ? (int) $p->subject_id : null,
+            'day' => $p->day !== null ? (int) $p->day : null,
+            'period' => $p->period !== null ? (int) $p->period : null,
+            'period_to' => $p->period_to !== null ? (int) $p->period_to : null,
+            'semester' => $p->semester,
+            'topic' => $p->topic,
+            'description' => $p->description,
+            'unit' => $p->unit,
+            'plan_date' => $p->plan_date ? substr((string) $p->plan_date, 0, 10) : null,
+            'status' => $p->status,
+            'hod_approved_by' => $p->hod_approved_by !== null ? (int) $p->hod_approved_by : null,
+            'hod_approved_at' => $p->hod_approved_at ? date('d/m/Y H:i:s', strtotime((string) $p->hod_approved_at)) : null,
+            'principal_approved_by' => $p->principal_approved_by !== null ? (int) $p->principal_approved_by : null,
+            'principal_approved_at' => $p->principal_approved_at ? date('d/m/Y H:i:s', strtotime((string) $p->principal_approved_at)) : null,
+            'employee' => $p->emp_name !== null ? ['id' => (int) $p->employee_id, 'emp_id' => $p->emp_code, 'name' => $p->emp_name] : null,
+            'class' => $p->class_name !== null ? [
+                'id' => (int) $p->class_id,
+                'name' => $p->class_name,
+                'department' => $p->class_dept_name !== null ? ['name' => $p->class_dept_name] : null,
+                'year' => $p->class_year,
+            ] : null,
+            'combined_classes' => $combinedByPlan[$p->id] ?? [],
+            'subject' => $p->subject_name !== null ? ['id' => (int) $p->subject_id, 'name' => $p->subject_name, 'code' => $p->subject_code] : null,
+            'hod_approver' => $p->hod_name !== null ? ['id' => (int) $p->hod_approved_by, 'name' => $p->hod_name] : null,
+            'principal_approver' => $p->pri_name !== null ? ['id' => (int) $p->principal_approved_by, 'name' => $p->pri_name] : null,
+        ])->all();
+
+        $classes = collect(ReferenceCache::classes())->map(fn ($c) => [
+            'id' => $c['id'],
+            'name' => $c['name'],
+            'department_id' => $c['department_id'],
+            'year' => $c['year'],
+            'department' => $c['department'] ? ['id' => $c['department']['id'], 'name' => $c['department']['name']] : null,
+        ]);
+
+        $subjects = collect(ReferenceCache::subjects())->map(fn ($s) => [
+            'id' => $s['id'],
+            'name' => $s['name'],
+            'code' => $s['code'],
+            'department_id' => $s['department_id'],
+            'department' => $s['department'] ? ['id' => $s['department']['id'], 'name' => $s['department']['name']] : null,
+        ]);
 
         // The logged-in teacher's own timetable, used to auto-fill Period,
         // Class and Subject for the selected day.
-        $myTimetable = TimetableSlot::query()
+        $myTimetable = \App\Models\TimetableSlot::query()
             ->where('employee_id', $user->id)
             ->forActiveSemester()
             ->orderBy('day_of_week')
             ->orderBy('period_no')
+            ->toBase()
             ->get(['day_of_week', 'period_no', 'class_id', 'subject_id', 'semester'])
-            ->map(fn($s) => [
+            ->map(fn ($s) => [
                 'day' => (int) $s->day_of_week,
                 'period' => (int) $s->period_no,
                 'class_id' => $s->class_id,
@@ -338,18 +396,16 @@ class LessonPlanController extends Controller
         $query = $this->eligibleBulkQuery($ids)
             ->where('status', 'pending_hod');
 
-        $count = (clone $query)->count();
-
-        if ($count === 0) {
-            return redirect()->back()->with('error', 'No pending plans found to forward');
-        }
-
         $now = now();
-        $query->update([
+        $count = $query->update([
             'status' => 'pending_principal',
             'hod_approved_by' => $user->id,
             'hod_approved_at' => $now,
         ]);
+
+        if ($count === 0) {
+            return redirect()->back()->with('error', 'No pending plans found to forward');
+        }
 
         audit_log('lesson_plan_bulk_hod_approve', "Bulk forwarded {$count} lesson plans to principal");
 
@@ -368,17 +424,15 @@ class LessonPlanController extends Controller
         $query = $this->eligibleBulkQuery($ids)
             ->whereIn('status', ['pending_hod', 'pending_principal']);
 
-        $count = (clone $query)->count();
-
-        if ($count === 0) {
-            return redirect()->back()->with('error', 'No pending plans found to approve');
-        }
-
-        $query->update([
+        $count = $query->update([
             'status' => 'approved',
             'principal_approved_by' => $user->id,
             'principal_approved_at' => now(),
         ]);
+
+        if ($count === 0) {
+            return redirect()->back()->with('error', 'No pending plans found to approve');
+        }
 
         audit_log('lesson_plan_bulk_principal_approve', "Bulk approved {$count} lesson plans");
 
@@ -397,13 +451,11 @@ class LessonPlanController extends Controller
         $query = $this->eligibleBulkQuery($ids)
             ->whereNotIn('status', ['approved', 'rejected']);
 
-        $count = (clone $query)->count();
+        $count = $query->update(['status' => 'rejected']);
 
         if ($count === 0) {
             return redirect()->back()->with('error', 'No pending plans found to reject');
         }
-
-        $query->update(['status' => 'rejected']);
 
         audit_log('lesson_plan_bulk_reject', "Bulk rejected {$count} lesson plans");
 

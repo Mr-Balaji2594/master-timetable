@@ -4,9 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Compensation;
 use App\Models\Employee;
-use App\Models\SchoolClass;
-use App\Models\Subject;
 use App\Models\SubstitutionDuty;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -49,54 +48,77 @@ class CompensationController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $deptId = (int) $user->department_id;
 
-        $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
-            : null;
-
-        $compensations = Compensation::select([
-                'id', 'original_employee_id', 'substitute_employee_id',
-                'class_id', 'subject_id', 'day_of_week', 'period_no',
-                'leave_date', 'compensation_date', 'compensation_period', 'status',
-            ])
-            ->with([
-                'originalEmployee:id,name',
-                'substituteEmployee:id,name',
-                'class:id,name',
-                'subject:id,name',
-            ])
-            ->when($user->isStaff(), fn($q) => $q->where('original_employee_id', $user->id)->orWhere('substitute_employee_id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
-                $q->whereIn('original_employee_id', $deptEmployeeIds)
-                  ->orWhere('substitute_employee_id', $user->id)
-                  ->orWhere('original_employee_id', $user->id);
+        $compensations = Compensation::query()
+            ->leftJoin('employees as orig', 'orig.id', '=', 'compensation.original_employee_id')
+            ->leftJoin('employees as sub', 'sub.id', '=', 'compensation.substitute_employee_id')
+            ->leftJoin('classes as cls', 'cls.id', '=', 'compensation.class_id')
+            ->leftJoin('subjects as subj', 'subj.id', '=', 'compensation.subject_id')
+            ->when($user->isStaff(), fn ($q) => $q->where(function ($q) use ($user) {
+                $q->where('compensation.original_employee_id', $user->id)
+                    ->orWhere('compensation.substitute_employee_id', $user->id);
             }))
-            ->orderByDesc('leave_date')
+            ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $deptId) {
+                $q->where('orig.department_id', $deptId)
+                    ->orWhere('compensation.substitute_employee_id', $user->id)
+                    ->orWhere('compensation.original_employee_id', $user->id);
+            }))
+            ->orderByDesc('compensation.leave_date')
             ->limit(500)
-            ->get()
-            ->map(fn($c) => [
-                'id' => $c->id,
-                'original_employee_id' => $c->original_employee_id,
-                'substitute_employee_id' => $c->substitute_employee_id,
-                'class_id' => $c->class_id,
-                'subject_id' => $c->subject_id,
-                'day_of_week' => $c->day_of_week,
-                'period_no' => $c->period_no,
-                'leave_date' => $c->leave_date,
-                'compensation_date' => $c->compensation_date,
+            ->toBase()
+            ->get([
+                'compensation.id',
+                'compensation.original_employee_id',
+                'compensation.substitute_employee_id',
+                'compensation.class_id',
+                'compensation.subject_id',
+                'compensation.day_of_week',
+                'compensation.period_no',
+                'compensation.leave_date',
+                'compensation.compensation_date',
+                'compensation.compensation_period',
+                'compensation.status',
+                'orig.name as orig_name',
+                'sub.name as sub_name',
+                'cls.name as class_name',
+                'subj.name as subject_name',
+            ])
+            ->map(fn ($c) => [
+                'id' => (int) $c->id,
+                'original_employee_id' => $c->original_employee_id !== null ? (int) $c->original_employee_id : null,
+                'substitute_employee_id' => $c->substitute_employee_id !== null ? (int) $c->substitute_employee_id : null,
+                'class_id' => $c->class_id !== null ? (int) $c->class_id : null,
+                'subject_id' => $c->subject_id !== null ? (int) $c->subject_id : null,
+                'day_of_week' => (int) $c->day_of_week,
+                'period_no' => (int) $c->period_no,
+                'leave_date' => $c->leave_date ? date('d/m/Y', strtotime((string) $c->leave_date)) : null,
+                'compensation_date' => $c->compensation_date ? date('d/m/Y', strtotime((string) $c->compensation_date)) : null,
                 'compensation_period' => $c->compensation_period,
                 'status' => $c->status,
-                'original_employee' => $c->originalEmployee ? ['id' => $c->originalEmployee->id, 'name' => $c->originalEmployee->name] : null,
-                'substitute_employee' => $c->substituteEmployee ? ['id' => $c->substituteEmployee->id, 'name' => $c->substituteEmployee->name] : null,
-                'class' => $c->class ? ['id' => $c->class->id, 'name' => $c->class->name] : null,
-                'subject' => $c->subject ? ['id' => $c->subject->id, 'name' => $c->subject->name] : null,
+                'original_employee' => $c->orig_name !== null ? ['id' => (int) $c->original_employee_id, 'name' => $c->orig_name] : null,
+                'substitute_employee' => $c->sub_name !== null ? ['id' => (int) $c->substitute_employee_id, 'name' => $c->sub_name] : null,
+                'class' => $c->class_name !== null ? ['id' => (int) $c->class_id, 'name' => $c->class_name] : null,
+                'subject' => $c->subject_name !== null ? ['id' => (int) $c->subject_id, 'name' => $c->subject_name] : null,
             ]);
 
-        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
-        $subjects = Subject::orderBy('name')->get(['id', 'name']);
-        $employees = Employee::where('is_active', true)
-            ->orderBy('name')
-            ->get(['id', 'name']);
+        $classes = collect(ReferenceCache::classes())
+            ->map(fn ($c) => [
+                'id' => $c['id'],
+                'name' => $c['name'],
+                'department_id' => $c['department_id'],
+                'year' => $c['year'],
+                'department' => $c['department'] ? ['id' => $c['department']['id'], 'name' => $c['department']['name']] : null,
+            ])
+            ->values();
+
+        $subjects = collect(ReferenceCache::subjects())
+            ->map(fn ($s) => ['id' => $s['id'], 'name' => $s['name']])
+            ->values();
+
+        $employees = collect(ReferenceCache::activeEmployees())
+            ->map(fn ($e) => ['id' => $e['id'], 'name' => $e['name']])
+            ->values();
 
         return Inertia::render('Compensation/Index', [
             'compensations' => $compensations,

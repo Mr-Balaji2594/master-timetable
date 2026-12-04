@@ -19,7 +19,7 @@ const styles = StyleSheet.create({
     page: {
         padding: '35 30',
         fontSize: 8,
-        fontFamily: PDF_FONT_FAMILY,
+        fontFamily: 'Helvetica',
     },
     border: {
         position: 'absolute',

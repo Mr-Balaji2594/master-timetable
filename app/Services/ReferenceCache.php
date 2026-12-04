@@ -1,0 +1,168 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Department;
+use App\Models\Employee;
+use App\Models\SchoolClass;
+use App\Models\Subject;
+use Illuminate\Support\Facades\Cache;
+
+/**
+ * Caches small, frequently read reference lists (departments, classes,
+ * subjects, active employees) with explicit invalidation on model writes.
+ */
+class ReferenceCache
+{
+    public const KEY_DEPARTMENTS = 'ref.departments.v1';
+
+    public const KEY_CLASSES = 'ref.classes.v1';
+
+    public const KEY_SUBJECTS = 'ref.subjects.v1';
+
+    public const KEY_ACTIVE_EMPLOYEES = 'ref.active_employees.v1';
+
+    private const TTL_SECONDS = 3600;
+
+    /**
+     * @return list<array{id: int, name: string, code: ?string}>
+     */
+    public static function departments(): array
+    {
+        return Cache::remember(self::KEY_DEPARTMENTS, self::TTL_SECONDS, function () {
+            return Department::query()
+                ->toBase()
+                ->orderBy('name')
+                ->get(['id', 'name', 'code'])
+                ->map(fn ($d) => [
+                    'id' => (int) $d->id,
+                    'name' => $d->name,
+                    'code' => $d->code,
+                ])
+                ->all();
+        });
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function classes(): array
+    {
+        return Cache::remember(self::KEY_CLASSES, self::TTL_SECONDS, function () {
+            return SchoolClass::query()
+                ->leftJoin('departments', 'departments.id', '=', 'classes.department_id')
+                ->orderBy('classes.name')
+                ->toBase()
+                ->get([
+                    'classes.id',
+                    'classes.name',
+                    'classes.department_id',
+                    'classes.year',
+                    'departments.name as dept_name',
+                    'departments.code as dept_code',
+                ])
+                ->map(fn ($c) => [
+                    'id' => (int) $c->id,
+                    'name' => $c->name,
+                    'department_id' => $c->department_id !== null ? (int) $c->department_id : null,
+                    'year' => $c->year,
+                    'department' => $c->department_id !== null ? [
+                        'id' => (int) $c->department_id,
+                        'name' => $c->dept_name,
+                        'code' => $c->dept_code,
+                    ] : null,
+                ])
+                ->all();
+        });
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function subjects(): array
+    {
+        return Cache::remember(self::KEY_SUBJECTS, self::TTL_SECONDS, function () {
+            return Subject::query()
+                ->leftJoin('departments', 'departments.id', '=', 'subjects.department_id')
+                ->orderBy('subjects.name')
+                ->toBase()
+                ->get([
+                    'subjects.id',
+                    'subjects.name',
+                    'subjects.code',
+                    'subjects.department_id',
+                    'subjects.sem_mode',
+                    'subjects.is_common',
+                    'departments.name as dept_name',
+                    'departments.code as dept_code',
+                ])
+                ->map(fn ($s) => [
+                    'id' => (int) $s->id,
+                    'name' => $s->name,
+                    'code' => $s->code,
+                    'department_id' => $s->department_id !== null ? (int) $s->department_id : null,
+                    'sem_mode' => $s->sem_mode,
+                    'is_common' => (bool) $s->is_common,
+                    'department' => $s->department_id !== null ? [
+                        'id' => (int) $s->department_id,
+                        'name' => $s->dept_name,
+                        'code' => $s->dept_code,
+                    ] : null,
+                ])
+                ->all();
+        });
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public static function activeEmployees(): array
+    {
+        return Cache::remember(self::KEY_ACTIVE_EMPLOYEES, self::TTL_SECONDS, function () {
+            return Employee::query()
+                ->leftJoin('departments', 'departments.id', '=', 'employees.department_id')
+                ->where('employees.is_active', true)
+                ->orderBy('employees.name')
+                ->toBase()
+                ->get([
+                    'employees.id',
+                    'employees.emp_id',
+                    'employees.name',
+                    'employees.designation',
+                    'employees.department_id',
+                    'departments.name as dept_name',
+                    'departments.code as dept_code',
+                ])
+                ->map(fn ($e) => [
+                    'id' => (int) $e->id,
+                    'emp_id' => $e->emp_id,
+                    'name' => $e->name,
+                    'designation' => $e->designation,
+                    'department_id' => $e->department_id !== null ? (int) $e->department_id : null,
+                    'department' => $e->department_id !== null ? [
+                        'id' => (int) $e->department_id,
+                        'name' => $e->dept_name,
+                        'code' => $e->dept_code,
+                    ] : null,
+                ])
+                ->all();
+        });
+    }
+
+    public static function forget(string ...$keys): void
+    {
+        foreach ($keys as $key) {
+            Cache::forget($key);
+        }
+    }
+
+    public static function flushAll(): void
+    {
+        self::forget(
+            self::KEY_DEPARTMENTS,
+            self::KEY_CLASSES,
+            self::KEY_SUBJECTS,
+            self::KEY_ACTIVE_EMPLOYEES
+        );
+    }
+}

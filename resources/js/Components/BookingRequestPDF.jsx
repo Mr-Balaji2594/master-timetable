@@ -66,7 +66,7 @@ const styles = StyleSheet.create({
     page: {
         padding: "35 30",
         fontSize: 9,
-        fontFamily: PDF_FONT_FAMILY,
+        fontFamily: "Helvetica",
         color: TEXT_PRIMARY,
     },
     border: {

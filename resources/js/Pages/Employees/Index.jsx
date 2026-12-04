@@ -54,6 +54,7 @@ const modeBadgeColor = (mode) => modeBadgeColors[mode] || "secondary";
 const schema = z.object({
     emp_id: z.string().min(1, "Emp ID is required"),
     name: z.string().min(1, "Name is required"),
+    email: z.string().email("Enter a valid email address").or(z.literal("")).optional(),
     designation: z.string().optional(),
     mode: z.string().optional(),
     department_id: z.string().min(1, "Department is required"),
@@ -62,12 +63,13 @@ const schema = z.object({
     is_active: z.boolean().optional(),
 });
 
-export default function Index({ employees, departments, filters }) {
-    const { auth } = usePage().props;
+export default function Index({ employees, departments, filters, assignableRoles }) {
+    const { auth, flash } = usePage().props;
     const user = auth?.user;
     const canManage = ["admin", "super_admin", "principal"].includes(
         user?.role,
     );
+    const roleOptions = assignableRoles?.length ? assignableRoles : roles;
     const isHod = user?.role === 'hod'
     const [show, setShow] = useState(false);
     const [edit, setEdit] = useState(null);
@@ -77,6 +79,7 @@ export default function Index({ employees, departments, filters }) {
     const defaults = {
         emp_id: "",
         name: "",
+        email: "",
         designation: "",
         mode: "permanent",
         department_id: "",
@@ -105,6 +108,7 @@ export default function Index({ employees, departments, filters }) {
         const { password, ...rest } = e;
         reset({
             ...rest,
+            email: String(rest.email ?? ''),
             department_id: String(rest.department_id ?? ''),
             designation: String(rest.designation ?? ''),
             mode: String(rest.mode ?? 'permanent'),
@@ -119,6 +123,7 @@ export default function Index({ employees, departments, filters }) {
         const { password, ...rest } = e;
         reset({
             ...rest,
+            email: String(rest.email ?? ''),
             department_id: String(rest.department_id ?? ''),
             designation: String(rest.designation ?? ''),
             mode: String(rest.mode ?? 'permanent'),
@@ -130,9 +135,15 @@ export default function Index({ employees, departments, filters }) {
         setShow(true);
     };
     const submit = handleSubmit((formData) => {
-        if (!edit && (!formData.password || formData.password.length < 6)) {
+        if (!edit && !formData.email?.trim()) {
+            setError("email", {
+                message: "Email ID is required for password reset",
+            });
+            return;
+        }
+        if (!edit && (!formData.password || formData.password.length < 8)) {
             setError("password", {
-                message: "Password must be at least 6 characters",
+                message: "Password must be at least 8 characters with a letter, number, and special character",
             });
             return;
         }
@@ -172,6 +183,7 @@ export default function Index({ employees, departments, filters }) {
         () => [
             { header: "Emp ID", accessorKey: "emp_id" },
             { header: "Name", accessorKey: "name" },
+            { header: "Email", accessorKey: "email", cell: ({ getValue }) => getValue() || "—" },
             { header: "Designation", accessorKey: "designation" },
             {
                 header: "Mode",
@@ -288,7 +300,8 @@ export default function Index({ employees, departments, filters }) {
     return (
         <AuthenticatedLayout>
             <Head title="Staff - Master Timetable" />
-            <FlashAlert message={usePage().props.flash?.success} />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <Card>
                 <Card.Body>
@@ -353,6 +366,15 @@ export default function Index({ employees, departments, filters }) {
                                 />
                             </Col>
                         </Row>
+                        <FormField
+                            name="email"
+                            label="Email ID"
+                            type="email"
+                            placeholder="staff@institution.edu"
+                            control={control}
+                            errors={errors}
+                            disabled={viewOnly}
+                        />
                         <Row>
                             <Col md={4}>
                                 <Select2Field
@@ -404,7 +426,7 @@ export default function Index({ employees, departments, filters }) {
                                     label="Role"
                                     control={control}
                                     errors={errors}
-                                    options={roles.map((r) => ({
+                                    options={roleOptions.map((r) => ({
                                         value: r,
                                         label: r,
                                     }))}
@@ -414,13 +436,18 @@ export default function Index({ employees, departments, filters }) {
                             </Col>
                         </Row>
                         {!edit && !viewOnly && (
-                            <FormField
-                                name="password"
-                                label="Password"
-                                type="password"
-                                control={control}
-                                errors={errors}
-                            />
+                            <div className="mb-2">
+                                <FormField
+                                    name="password"
+                                    label="Password"
+                                    type="password"
+                                    control={control}
+                                    errors={errors}
+                                />
+                                <Form.Text className="text-muted">
+                                    Min 8 characters with at least one letter, number, and special character.
+                                </Form.Text>
+                            </div>
                         )}
                         {edit && !viewOnly && canManage && (
                             <Form.Group className="mb-3">

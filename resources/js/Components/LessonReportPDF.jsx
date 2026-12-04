@@ -6,7 +6,11 @@ import {
     StyleSheet,
     Image,
 } from "@react-pdf/renderer";
-import { PDF_FONT_FAMILY, registerPdfFonts } from "../Helpers/pdfFonts";
+import {
+    PDF_FONT_FAMILY,
+    fontFor,
+    registerPdfFonts,
+} from "../Helpers/pdfFonts";
 
 registerPdfFonts();
 
@@ -25,9 +29,9 @@ const ACCENT = "#4f46e5";
 
 const styles = StyleSheet.create({
     page: {
-        padding: "35 30",
+        padding: "35 30 42 30",
         fontSize: 8,
-        fontFamily: PDF_FONT_FAMILY,
+        fontFamily: "Helvetica",
     },
     border: {
         position: "absolute",
@@ -285,10 +289,13 @@ const styles = StyleSheet.create({
         marginTop: 6,
     },
     footer: {
+        position: "absolute",
+        bottom: 20,
+        left: 30,
+        right: 30,
         flexDirection: "row",
         justifyContent: "space-between",
-        marginTop: 16,
-        paddingTop: 10,
+        paddingTop: 6,
         borderTopWidth: 1,
         borderTopColor: "#e5e7eb",
         fontSize: 6.5,
@@ -493,165 +500,97 @@ export default function LessonReportPDF({
                 ? `Semester ${academicYear}`
                 : "Semester";
 
-    return (
-        <Document>
-            <Page size="A4" orientation="portrait" style={styles.page}>
-                <View style={styles.border} />
+    const FIRST_PAGE_ROWS = 14;
+    const NEXT_PAGE_ROWS = 22;
+    const rowPages = [];
+    if (rows.length === 0) {
+        rowPages.push({ items: [], startIndex: 0 });
+    } else {
+        rowPages.push({
+            items: rows.slice(0, FIRST_PAGE_ROWS),
+            startIndex: 0,
+        });
+        for (let idx = FIRST_PAGE_ROWS; idx < rows.length; idx += NEXT_PAGE_ROWS) {
+            rowPages.push({
+                items: rows.slice(idx, idx + NEXT_PAGE_ROWS),
+                startIndex: idx,
+            });
+        }
+    }
 
-                <Image src={HEADING_URL} style={styles.heading} />
+    const renderTableHeader = () => (
+        <View style={styles.headerRow}>
+            <Text style={styles.headerSnoCell}>S.No</Text>
+            <Text style={styles.headerDataCell}>Date</Text>
+            <Text style={styles.headerDayCell}>Day</Text>
+            <Text style={styles.headerPeriodCell}>Period</Text>
+            <Text style={styles.headerDataCell}>Class</Text>
+            <Text style={styles.headerWideCell}>Subject</Text>
+            <Text style={styles.headerTopicCell}>Topic</Text>
+            <Text style={styles.headerLastDataCell}>Unit</Text>
+        </View>
+    );
 
-                <View style={styles.headerBar}>
-                    <View style={styles.headerLeft}>
-                        <Text style={styles.headerTitle}>Lesson Reports</Text>
-                        <Text style={styles.headerSub}>
-                            {institutionName} – College Management System
-                        </Text>
-                    </View>
-                    <View style={styles.headerRight}>
-                        <Text style={styles.headerStaff}>
-                            {empInfo?.name || "All Employees"}
-                        </Text>
-                        <Text style={styles.headerStaffLabel}>
-                            Approved Lesson Plans
-                        </Text>
-                    </View>
+    const renderTableRow = (r, globalIdx) => {
+        const rowStyle = globalIdx % 2 === 1 ? styles.altRow : styles.row;
+        const classLabel = `${r.class?.name || "—"}${
+            r.class?.department?.name ? ` - ${r.class.department.name}` : ""
+        }${r.class?.year ? ` - ${r.class.year}` : ""}`;
+        const subjectLabel = `${r.subject?.name || "—"}${
+            r.subject?.code ? ` (${r.subject.code})` : ""
+        }`;
+        const topicLabel = r.topic || "—";
+        const unitLabel = r.unit || "—";
+
+        return (
+            <View key={r.id || globalIdx} style={rowStyle} wrap={false}>
+                <View style={styles.snoCol}>
+                    <Text>{globalIdx + 1}</Text>
                 </View>
-
-                <View style={styles.infoSection}>
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Employee</Text>
-                        <Text style={styles.infoValue}>
-                            {empInfo?.name || "All Employees"}
-                        </Text>
-                    </View>
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Employee ID</Text>
-                        <Text style={styles.infoValue}>
-                            {empInfo?.emp_id || "—"}
-                        </Text>
-                    </View>
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Department</Text>
-                        <Text style={styles.infoValue}>
-                            {empInfo?.department?.name || "—"}
-                        </Text>
-                    </View>
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Designation</Text>
-                        <Text style={styles.infoValue}>
-                            {empInfo?.designation || "—"}
-                        </Text>
-                    </View>
-                    {className && (
-                        <View style={styles.infoItem}>
-                            <Text style={styles.infoLabel}>Class</Text>
-                            <Text style={styles.infoValue}>{className}</Text>
-                        </View>
-                    )}
-                    {subjectName && (
-                        <View style={styles.infoItem}>
-                            <Text style={styles.infoLabel}>Subject</Text>
-                            <Text style={styles.infoValue}>{subjectName}</Text>
-                        </View>
-                    )}
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Date Range</Text>
-                        <Text style={styles.infoValue}>{dateRange}</Text>
-                    </View>
-                    <View style={styles.infoItem}>
-                        <Text style={styles.infoLabel}>Entries</Text>
-                        <Text style={styles.infoValue}>{rows.length}</Text>
-                    </View>
+                <View style={styles.dataCol}>
+                    <Text style={styles.cellText}>
+                        {r.plan_date
+                            ? r.plan_date.split("-").reverse().join("/")
+                            : "—"}
+                    </Text>
                 </View>
-
-                <View style={styles.semesterBar}>
-                    <Text style={styles.semesterText}>{semesterTitle}</Text>
+                <View style={styles.dayCol}>
+                    <Text style={styles.cellText}>
+                        {r.day ? dayNames[r.day] || r.day : "—"}
+                    </Text>
                 </View>
-
-                <View style={styles.table}>
-                    <View style={styles.headerRow}>
-                        <Text style={styles.headerSnoCell}>S.No</Text>
-                        <Text style={styles.headerDataCell}>Date</Text>
-                        <Text style={styles.headerDayCell}>Day</Text>
-                        <Text style={styles.headerPeriodCell}>Period</Text>
-                        <Text style={styles.headerDataCell}>Class</Text>
-                        <Text style={styles.headerWideCell}>Subject</Text>
-                        <Text style={styles.headerTopicCell}>Topic</Text>
-                        <Text style={styles.headerLastDataCell}>Unit</Text>
-                    </View>
-                    {rows.length === 0 ? (
-                        <Text style={styles.empty}>
-                            No lesson reports match the selected filters.
-                        </Text>
-                    ) : (
-                        rows.map((r, i) => {
-                            const rowStyle =
-                                i % 2 === 1 ? styles.altRow : styles.row;
-                            return (
-                                <View key={r.id || i} style={rowStyle}>
-                                    <View style={styles.snoCol}>
-                                        <Text>{i + 1}</Text>
-                                    </View>
-                                    <View style={styles.dataCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.plan_date
-                                                ? r.plan_date
-                                                      .split("-")
-                                                      .reverse()
-                                                      .join("/")
-                                                : "—"}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.dayCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.day
-                                                ? dayNames[r.day] || r.day
-                                                : "—"}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.periodCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.period || "—"}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.dataCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.class?.name || "—"}
-                                            {r.class?.department?.name
-                                                ? ` - ${r.class.department.name}`
-                                                : ""}
-                                            {r.class?.year
-                                                ? ` - ${r.class.year}`
-                                                : ""}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.wideCol}>
-                                        <Text style={styles.subjectName}>
-                                            {r.subject?.name || "—"}
-                                            {r.subject?.code
-                                                ? ` (${r.subject.code})`
-                                                : ""}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.topicCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.topic || "—"}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.lastDataCol}>
-                                        <Text style={styles.cellText}>
-                                            {r.unit || "—"}
-                                        </Text>
-                                    </View>
-                                </View>
-                            );
-                        })
-                    )}
+                <View style={styles.periodCol}>
+                    <Text style={styles.cellText}>{r.period || "—"}</Text>
                 </View>
+                <View style={styles.dataCol}>
+                    <Text style={[styles.cellText, fontFor(classLabel)]}>
+                        {classLabel}
+                    </Text>
+                </View>
+                <View style={styles.wideCol}>
+                    <Text style={[styles.subjectName, fontFor(subjectLabel)]}>
+                        {subjectLabel}
+                    </Text>
+                </View>
+                <View style={styles.topicCol}>
+                    <Text style={[styles.cellText, fontFor(topicLabel)]}>
+                        {topicLabel}
+                    </Text>
+                </View>
+                <View style={styles.lastDataCol}>
+                    <Text style={[styles.cellText, fontFor(unitLabel)]}>
+                        {unitLabel}
+                    </Text>
+                </View>
+            </View>
+        );
+    };
 
-                <View wrap={false}>
-                    <Text style={styles.finalSectionTitle}>Final Statements</Text>
-                    <View style={styles.finalTable} wrap={false}>
+    const renderFinalSection = () => (
+        <>
+            <View wrap={false}>
+                <Text style={styles.finalSectionTitle}>Final Statements</Text>
+                <View style={styles.finalTable} wrap={false}>
                     <View style={styles.finalHeaderRow}>
                         <Text style={styles.finalSnoHeader}>S.No</Text>
                         <Text style={styles.finalParticularsHeader}>
@@ -688,40 +627,215 @@ export default function LessonReportPDF({
                         </View>
                     ))}
                 </View>
-                </View>
+            </View>
 
-                <View style={styles.signatureSection}>
-                    <View style={styles.signatureBlock}>
-                        <View style={styles.signatureLine} />
-                        <Text style={styles.signatureLabel}>Staff</Text>
-                        <Text style={styles.signatureSub}>Subject Staff</Text>
-                    </View>
-                    <View style={styles.signatureBlock}>
-                        <View style={styles.signatureLine} />
-                        <Text style={styles.signatureLabel}>HOD</Text>
-                        <Text style={styles.signatureSub}>
-                            Head of Department
-                        </Text>
-                    </View>
-                    <View style={styles.signatureBlock}>
-                        <View style={styles.signatureLine} />
-                        <Text style={styles.signatureLabel}>Vice Principal</Text>
-                        <Text style={styles.signatureSub}>
-                            Vice Principal
-                        </Text>
-                    </View>
-                    <View style={styles.signatureBlock}>
-                        <View style={styles.signatureLine} />
-                        <Text style={styles.signatureLabel}>Principal</Text>
-                        <Text style={styles.signatureSub}>Principal</Text>
-                    </View>
+            <View style={styles.signatureSection} wrap={false}>
+                <View style={styles.signatureBlock}>
+                    <View style={styles.signatureLine} />
+                    <Text style={styles.signatureLabel}>Staff</Text>
+                    <Text style={styles.signatureSub}>Subject Staff</Text>
                 </View>
+                <View style={styles.signatureBlock}>
+                    <View style={styles.signatureLine} />
+                    <Text style={styles.signatureLabel}>HOD</Text>
+                    <Text style={styles.signatureSub}>Head of Department</Text>
+                </View>
+                <View style={styles.signatureBlock}>
+                    <View style={styles.signatureLine} />
+                    <Text style={styles.signatureLabel}>Vice Principal</Text>
+                    <Text style={styles.signatureSub}>Vice Principal</Text>
+                </View>
+                <View style={styles.signatureBlock}>
+                    <View style={styles.signatureLine} />
+                    <Text style={styles.signatureLabel}>Principal</Text>
+                    <Text style={styles.signatureSub}>Principal</Text>
+                </View>
+            </View>
+        </>
+    );
 
-                <View style={styles.footer}>
-                    <Text>Generated: {generatedDate}</Text>
-                    <Text>Page 1</Text>
-                </View>
-            </Page>
+    return (
+        <Document>
+            {rowPages.map((pageChunk, pageIdx) => {
+                const isFirst = pageIdx === 0;
+                const isLast = pageIdx === rowPages.length - 1;
+                return (
+                    <Page
+                        key={pageIdx}
+                        size="A4"
+                        orientation="portrait"
+                        style={styles.page}
+                    >
+                        <View style={styles.border} fixed />
+
+                        {isFirst && (
+                            <>
+                                <Image
+                                    src={HEADING_URL}
+                                    style={styles.heading}
+                                />
+
+                                <View style={styles.headerBar}>
+                                    <View style={styles.headerLeft}>
+                                        <Text style={styles.headerTitle}>
+                                            Lesson Reports
+                                        </Text>
+                                        <Text style={styles.headerSub}>
+                                            {institutionName} – College
+                                            Management System
+                                        </Text>
+                                    </View>
+                                    <View style={styles.headerRight}>
+                                        <Text
+                                            style={[
+                                                styles.headerStaff,
+                                                fontFor(empInfo?.name),
+                                            ]}
+                                        >
+                                            {empInfo?.name || "All Employees"}
+                                        </Text>
+                                        <Text style={styles.headerStaffLabel}>
+                                            Approved Lesson Plans
+                                        </Text>
+                                    </View>
+                                </View>
+
+                                <View style={styles.infoSection}>
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Employee
+                                        </Text>
+                                        <Text
+                                            style={[
+                                                styles.infoValue,
+                                                fontFor(empInfo?.name),
+                                            ]}
+                                        >
+                                            {empInfo?.name || "All Employees"}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Employee ID
+                                        </Text>
+                                        <Text style={styles.infoValue}>
+                                            {empInfo?.emp_id || "—"}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Department
+                                        </Text>
+                                        <Text
+                                            style={[
+                                                styles.infoValue,
+                                                fontFor(
+                                                    empInfo?.department?.name,
+                                                ),
+                                            ]}
+                                        >
+                                            {empInfo?.department?.name || "—"}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Designation
+                                        </Text>
+                                        <Text
+                                            style={[
+                                                styles.infoValue,
+                                                fontFor(empInfo?.designation),
+                                            ]}
+                                        >
+                                            {empInfo?.designation || "—"}
+                                        </Text>
+                                    </View>
+                                    {className && (
+                                        <View style={styles.infoItem}>
+                                            <Text style={styles.infoLabel}>
+                                                Class
+                                            </Text>
+                                            <Text
+                                                style={[
+                                                    styles.infoValue,
+                                                    fontFor(className),
+                                                ]}
+                                            >
+                                                {className}
+                                            </Text>
+                                        </View>
+                                    )}
+                                    {subjectName && (
+                                        <View style={styles.infoItem}>
+                                            <Text style={styles.infoLabel}>
+                                                Subject
+                                            </Text>
+                                            <Text
+                                                style={[
+                                                    styles.infoValue,
+                                                    fontFor(subjectName),
+                                                ]}
+                                            >
+                                                {subjectName}
+                                            </Text>
+                                        </View>
+                                    )}
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Date Range
+                                        </Text>
+                                        <Text style={styles.infoValue}>
+                                            {dateRange}
+                                        </Text>
+                                    </View>
+                                    <View style={styles.infoItem}>
+                                        <Text style={styles.infoLabel}>
+                                            Entries
+                                        </Text>
+                                        <Text style={styles.infoValue}>
+                                            {rows.length}
+                                        </Text>
+                                    </View>
+                                </View>
+
+                                <View style={styles.semesterBar}>
+                                    <Text style={styles.semesterText}>
+                                        {semesterTitle}
+                                    </Text>
+                                </View>
+                            </>
+                        )}
+
+                        <View style={styles.table}>
+                            {renderTableHeader()}
+                            {rows.length === 0 ? (
+                                <Text style={styles.empty}>
+                                    No lesson reports match the selected
+                                    filters.
+                                </Text>
+                            ) : (
+                                pageChunk.items.map((r, i) =>
+                                    renderTableRow(
+                                        r,
+                                        pageChunk.startIndex + i,
+                                    ),
+                                )
+                            )}
+                        </View>
+
+                        {isLast && renderFinalSection()}
+
+                        <View style={styles.footer} fixed>
+                            <Text>Generated: {generatedDate}</Text>
+                            <Text
+                                render={({ pageNumber, totalPages }) =>
+                                    `Page ${pageNumber} of ${totalPages}`
+                                }
+                            />
+                        </View>
+                    </Page>
+                );
+            })}
         </Document>
     );
 }

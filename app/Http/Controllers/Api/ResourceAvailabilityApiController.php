@@ -38,8 +38,10 @@ class ResourceAvailabilityApiController extends Controller
             ], 400);
         }
 
-        // Find the resource type and get its units
-        $resource = Resource::where('resource_type', $resourceType)->first();
+        // Find the resource type and eager-load its units
+        $resource = Resource::with('units:id,resource_id,unit_number,status')
+            ->where('resource_type', $resourceType)
+            ->first();
 
         if (!$resource) {
             return response()->json([
@@ -49,7 +51,8 @@ class ResourceAvailabilityApiController extends Controller
         }
 
         // Get all units for this resource
-        $unitIds = $resource->units->pluck('id')->toArray();
+        $units = $resource->units;
+        $unitIds = $units->pluck('id')->toArray();
 
         if (empty($unitIds)) {
             return response()->json([
@@ -61,27 +64,25 @@ class ResourceAvailabilityApiController extends Controller
         // Check availability using the service
         $service = new \App\Services\AvailabilityService();
         $availability = $service->checkAvailability($unitIds, $date, $startTime, $endTime);
+        $availableSet = array_flip($availability['available']);
 
         // Get available unit numbers for the response
         $availableUnits = [];
         $unavailableUnits = [];
 
-        foreach ($unitIds as $unitId) {
-            $unit = ResourceUnit::find($unitId);
-            if ($unit) {
-                if (in_array($unitId, $availability['available'])) {
-                    $availableUnits[] = [
-                        'unit_id' => $unit->id,
-                        'unit_number' => $unit->unit_number,
-                        'resource_type' => $unit->resource->resource_type,
-                    ];
-                } else {
-                    $unavailableUnits[] = [
-                        'unit_id' => $unit->id,
-                        'unit_number' => $unit->unit_number,
-                        'reason' => $unit->status ?? 'unknown',
-                    ];
-                }
+        foreach ($units as $unit) {
+            if (isset($availableSet[$unit->id])) {
+                $availableUnits[] = [
+                    'unit_id' => $unit->id,
+                    'unit_number' => $unit->unit_number,
+                    'resource_type' => $resource->resource_type,
+                ];
+            } else {
+                $unavailableUnits[] = [
+                    'unit_id' => $unit->id,
+                    'unit_number' => $unit->unit_number,
+                    'reason' => $unit->status ?? 'unknown',
+                ];
             }
         }
 
@@ -127,8 +128,10 @@ class ResourceAvailabilityApiController extends Controller
             ], 400);
         }
 
-        // Find the resource type and its units
-        $resource = Resource::where('resource_type', $resourceType)->first();
+        // Find the resource type and eager-load its units
+        $resource = Resource::with('units:id,resource_id,unit_number')
+            ->where('resource_type', $resourceType)
+            ->first();
 
         if (!$resource) {
             return response()->json([
@@ -137,33 +140,32 @@ class ResourceAvailabilityApiController extends Controller
             ], 404);
         }
 
-        // Get all units for this resource
-        $unitIds = $resource->units->pluck('id')->toArray();
+        // Map datetime to timetable day and period once outside the loop
+        $startDt = Carbon::parse($date . ' ' . $startTime);
+        $endDt = Carbon::parse($date . ' ' . $endTime);
+        $dayOfWeek = $this->dateTimeToTimetableDay($startDt);
+        $periodNo = $this->dateTimeToPeriodNo($startDt, $endDt);
 
-        // Check timetable conflicts for each unit
-        $conflictingUnits = [];
-        $conflictDetails = [];
-
-        foreach ($unitIds as $unitId) {
-            $unit = ResourceUnit::find($unitId);
-            if (!$unit) continue;
-
-            // Map datetime to timetable day and period
-            $startDt = Carbon::parse($date . ' ' . $startTime);
-            $endDt = Carbon::parse($date . ' ' . $endTime);
-            $dayOfWeek = $this->dateTimeToTimetableDay($startDt);
-            $periodNo = $this->dateTimeToPeriodNo($startDt, $endDt);
-
-            // Check for approved timetable slots occupying this room
-            $hasTimetableConflict = TimetableSlot::where('room_no', $unit->unit_number)
+        $units = $resource->units;
+        $unitNumbers = $units->pluck('unit_number')->filter()->unique()->values()->all();
+        $occupiedRooms = empty($unitNumbers)
+            ? []
+            : TimetableSlot::whereIn('room_no', $unitNumbers)
                 ->where('day_of_week', $dayOfWeek)
                 ->where('period_no', $periodNo)
                 ->where('status', 'approved')
-                ->exists();
+                ->pluck('room_no')
+                ->flip()
+                ->all();
 
-            if ($hasTimetableConflict) {
-                $conflictingUnits[] = $unitId;
-                $conflictDetails[$unitId] = [
+        // Check timetable conflicts for each unit in O(1)
+        $conflictingUnits = [];
+        $conflictDetails = [];
+
+        foreach ($units as $unit) {
+            if (isset($occupiedRooms[$unit->unit_number])) {
+                $conflictingUnits[] = $unit->id;
+                $conflictDetails[$unit->id] = [
                     'type' => 'timetable_conflict',
                     'message' => "Resource unit {$unit->unit_number} is occupied by a timetable session during this time.",
                     'day_of_week' => $dayOfWeek,
@@ -220,54 +222,37 @@ class ResourceAvailabilityApiController extends Controller
             ], 404);
         }
 
-        // Get all units for this resource
-        $units = $resource->units()->get();
+        // Get all units for this resource and batch-load occupied timetable slots
+        $units = $resource->units()->get(['id', 'resource_id', 'unit_number']);
+        $unitNumbers = $units->pluck('unit_number')->filter()->unique()->values()->all();
+        $occupiedByDay = [];
 
-        // Build calendar data for a date range (e.g., next 30 days)
-        // For simplicity, we'll generate data for the next 7 days
+        if (!empty($unitNumbers)) {
+            TimetableSlot::whereIn('room_no', $unitNumbers)
+                ->whereIn('period_no', [1, 2, 3, 4, 5])
+                ->where('status', 'approved')
+                ->select(['room_no', 'day_of_week'])
+                ->distinct()
+                ->get()
+                ->each(function ($slot) use (&$occupiedByDay) {
+                    $occupiedByDay[(int) $slot->day_of_week][$slot->room_no] = true;
+                });
+        }
+
+        // Build calendar data for the next 7 days
         $calendarData = [];
         $today = Carbon::today();
 
         for ($i = 0; $i < 7; $i++) {
             $currentDate = $today->copy()->addDays($i);
             $dateString = $currentDate->format('Y-m-d');
+            $dow = (int) $currentDate->format('N');
 
             $availableCount = 0;
             $totalUnits = $resource->quantity;
 
             foreach ($units as $unit) {
-                // Check if unit is available on this date/time
-                // We'll check typical class hours (08:00-12:00 and 13:00-17:00)
-                $isOccupied = false;
-
-                // Check typical morning period (periods 1-4: 08:00-12:00)
-                for ($period = 1; $period <= 4; $period++) {
-                    $hasTimetableSlot = TimetableSlot::where('room_no', $unit->unit_number)
-                        ->where('day_of_week', $currentDate->format('N'))
-                        ->where('period_no', $period)
-                        ->where('status', 'approved')
-                        ->exists();
-
-                    if ($hasTimetableSlot) {
-                        $isOccupied = true;
-                        break;
-                    }
-                }
-
-                // Check typical afternoon period (period 5: 13:00-14:00)
-                if (!$isOccupied) {
-                    $hasTimetableSlot = TimetableSlot::where('room_no', $unit->unit_number)
-                        ->where('day_of_week', $currentDate->format('N'))
-                        ->where('period_no', 5)
-                        ->where('status', 'approved')
-                        ->exists();
-
-                    if ($hasTimetableSlot) {
-                        $isOccupied = true;
-                    }
-                }
-
-                if (!$isOccupied) {
+                if (!isset($occupiedByDay[$dow][$unit->unit_number])) {
                     $availableCount++;
                 }
             }

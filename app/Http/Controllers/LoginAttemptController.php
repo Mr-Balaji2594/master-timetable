@@ -21,37 +21,45 @@ class LoginAttemptController extends Controller
         }
 
         $search = scalar_input('emp_id');
-        $cutoff = now()->subMinutes(login_lockout_minutes());
+        $cutoff = now()->subMinutes(login_lockout_minutes())->toDateTimeString();
+        $maxFailed = max_failed_login_attempts();
 
-        $attempts = LoginAttempt::where('success', false)
+        $grouped = LoginAttempt::where('success', false)
             ->where('attempted_at', '>=', now()->subHours(24))
             ->when($search, fn($q, $v) => $q->where('emp_id', 'like', '%' . like_escape($v) . '%'))
-            ->get()
-            ->groupBy('emp_id');
+            ->toBase()
+            ->selectRaw(
+                'emp_id, COUNT(*) as total_failures, SUM(CASE WHEN attempted_at > ? THEN 1 ELSE 0 END) as recent_failures, MAX(attempted_at) as last_attempt_at',
+                [$cutoff]
+            )
+            ->groupBy('emp_id')
+            ->get();
 
-        $employeeNames = $attempts->isEmpty()
+        $employeeNames = $grouped->isEmpty()
             ? collect()
-            : Employee::whereIn('emp_id', $attempts->keys()->all())
+            : Employee::whereIn('emp_id', $grouped->pluck('emp_id')->all())
                 ->pluck('name', 'emp_id');
 
-        $attempts = $attempts
-            ->map(function ($rows) use ($cutoff, $employeeNames) {
-                $recent = $rows->filter(fn($r) => $r->attempted_at > $cutoff);
+        $attempts = $grouped
+            ->map(function ($row) use ($employeeNames, $maxFailed) {
+                $recentFailures = (int) $row->recent_failures;
+                $lastTs = strtotime((string) $row->last_attempt_at) ?: 0;
 
                 return [
-                    'emp_id' => $rows->first()->emp_id,
-                    'employee_name' => $employeeNames[$rows->first()->emp_id] ?? '—',
-                    'recent_failures' => $recent->count(),
-                    'total_failures' => $rows->count(),
-                    'locked' => $recent->count() >= max_failed_login_attempts(),
-                    'last_attempt' => $rows->max('attempted_at')->format('d/m/Y H:i:s'),
+                    'emp_id' => $row->emp_id,
+                    'employee_name' => $employeeNames[$row->emp_id] ?? '—',
+                    'recent_failures' => $recentFailures,
+                    'total_failures' => (int) $row->total_failures,
+                    'locked' => $recentFailures >= $maxFailed,
+                    'last_attempt' => $lastTs ? date('d/m/Y H:i:s', $lastTs) : '—',
+                    '_last_ts' => $lastTs,
                 ];
             })
-            ->values()
-            ->sortByDesc(fn($a) => [
-                $a['locked'],
-                strtotime(str_replace('/', '-', $a['last_attempt'])),
-            ])
+            ->sortByDesc(fn($a) => [$a['locked'], $a['_last_ts']])
+            ->map(function ($a) {
+                unset($a['_last_ts']);
+                return $a;
+            })
             ->values();
 
         return Inertia::render('LoginAttempts/Index', [

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Employee;
 use App\Models\LeaveRequest;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -24,60 +25,79 @@ class LeaveController extends Controller
         $user = Auth::user();
 
         $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            ? Employee::where('department_id', $user->department_id)->pluck('id')->all()
             : null;
 
-        $leaves = LeaveRequest::select([
-                'id', 'employee_id', 'leave_date', 'due_date',
-                'start_time', 'due_time', 'nature', 'days', 'reason', 'status',
-                'hod_approved_by', 'hod_approved_at',
-                'principal_approved_by', 'principal_approved_at',
-            ])
-            ->with([
-                'employee:id,emp_id,name,department_id',
-                'hodApprover:id,name',
-                'principalApprover:id,name',
-            ])
-            ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
+        $leaves = LeaveRequest::query()
+            ->when($user->isStaff(), fn($q) => $q->where('leave_requests.employee_id', $user->id))
             ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
-                $q->where('employee_id', $user->id)
+                $q->where('leave_requests.employee_id', $user->id)
                     ->orWhere(function ($w) use ($deptEmployeeIds) {
-                        $w->whereIn('employee_id', $deptEmployeeIds)
-                            ->where(fn($s) => $s->whereNull('status')->orWhere('status', 'pending_hod'));
+                        $w->whereIn('leave_requests.employee_id', $deptEmployeeIds)
+                            ->where(fn($s) => $s->whereNull('leave_requests.status')->orWhere('leave_requests.status', 'pending_hod'));
                     });
             }))
             ->when($user->isPrincipal(), fn($q) => $q->where(function ($q) use ($user) {
-                $q->where('employee_id', $user->id)
-                    ->orWhere('status', 'pending_principal');
+                $q->where('leave_requests.employee_id', $user->id)
+                    ->orWhere('leave_requests.status', 'pending_principal');
             }))
-            ->orderByDesc('leave_date')
+            ->leftJoin('employees as emp', 'emp.id', '=', 'leave_requests.employee_id')
+            ->leftJoin('employees as hod_emp', 'hod_emp.id', '=', 'leave_requests.hod_approved_by')
+            ->leftJoin('employees as pri_emp', 'pri_emp.id', '=', 'leave_requests.principal_approved_by')
+            ->orderByDesc('leave_requests.leave_date')
             ->limit(500)
-            ->get()
+            ->toBase()
+            ->get([
+                'leave_requests.id',
+                'leave_requests.employee_id',
+                'leave_requests.leave_date',
+                'leave_requests.due_date',
+                'leave_requests.start_time',
+                'leave_requests.due_time',
+                'leave_requests.nature',
+                'leave_requests.days',
+                'leave_requests.reason',
+                'leave_requests.status',
+                'leave_requests.hod_approved_by',
+                'leave_requests.hod_approved_at',
+                'leave_requests.principal_approved_by',
+                'leave_requests.principal_approved_at',
+                'emp.emp_id as emp_code',
+                'emp.name as emp_name',
+                'emp.department_id as emp_dept_id',
+                'hod_emp.name as hod_name',
+                'pri_emp.name as pri_name',
+            ])
             ->map(fn($l) => [
-                'id' => $l->id,
-                'employee_id' => $l->employee_id,
-                'leave_date' => $l->leave_date?->format('Y-m-d'),
-                'due_date' => $l->due_date?->format('Y-m-d'),
+                'id' => (int) $l->id,
+                'employee_id' => (int) $l->employee_id,
+                'leave_date' => $l->leave_date ? substr((string) $l->leave_date, 0, 10) : null,
+                'due_date' => $l->due_date ? substr((string) $l->due_date, 0, 10) : null,
                 'start_time' => $l->start_time,
                 'due_time' => $l->due_time,
                 'nature' => $l->nature,
                 'days' => $l->days,
                 'reason' => $l->reason,
                 'status' => $l->status,
-                'hod_approved_by' => $l->hod_approved_by,
-                'hod_approved_at' => $l->hod_approved_at?->format('d/m/Y H:i:s'),
-                'principal_approved_by' => $l->principal_approved_by,
-                'principal_approved_at' => $l->principal_approved_at?->format('d/m/Y H:i:s'),
-                'employee' => $l->employee ? ['id' => $l->employee->id, 'emp_id' => $l->employee->emp_id, 'name' => $l->employee->name, 'department_id' => $l->employee->department_id] : null,
-                'hod_approver' => $l->hodApprover ? ['id' => $l->hodApprover->id, 'name' => $l->hodApprover->name] : null,
-                'principal_approver' => $l->principalApprover ? ['id' => $l->principalApprover->id, 'name' => $l->principalApprover->name] : null,
+                'hod_approved_by' => $l->hod_approved_by !== null ? (int) $l->hod_approved_by : null,
+                'hod_approved_at' => $l->hod_approved_at ? date('d/m/Y H:i:s', strtotime((string) $l->hod_approved_at)) : null,
+                'principal_approved_by' => $l->principal_approved_by !== null ? (int) $l->principal_approved_by : null,
+                'principal_approved_at' => $l->principal_approved_at ? date('d/m/Y H:i:s', strtotime((string) $l->principal_approved_at)) : null,
+                'employee' => $l->emp_name !== null ? [
+                    'id' => (int) $l->employee_id,
+                    'emp_id' => $l->emp_code,
+                    'name' => $l->emp_name,
+                    'department_id' => $l->emp_dept_id !== null ? (int) $l->emp_dept_id : null,
+                ] : null,
+                'hod_approver' => $l->hod_name !== null ? ['id' => (int) $l->hod_approved_by, 'name' => $l->hod_name] : null,
+                'principal_approver' => $l->pri_name !== null ? ['id' => (int) $l->principal_approved_by, 'name' => $l->pri_name] : null,
             ]);
 
-        $employees = Employee::where('is_active', true)
-            ->when($user->isStaff(), fn($q) => $q->where('id', $user->id))
-            ->when($user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
-            ->orderBy('name')
-            ->get(['id', 'emp_id', 'name']);
+        $employees = collect(ReferenceCache::activeEmployees())
+            ->when($user->isStaff(), fn($c) => $c->where('id', (int) $user->id))
+            ->when($user->isHOD(), fn($c) => $c->where('department_id', (int) $user->department_id))
+            ->map(fn($e) => ['id' => $e['id'], 'emp_id' => $e['emp_id'], 'name' => $e['name']])
+            ->values();
 
         $leaveBalance = $user->only([
             'casual_leave_limit', 'casual_leave_availed',

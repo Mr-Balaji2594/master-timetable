@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Auth\ForgotPasswordController;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\BulkUploadController;
@@ -29,6 +30,11 @@ use Illuminate\Support\Facades\Route;
 Route::middleware('guest')->group(function () {
     Route::get('login', [LoginController::class, 'create'])->name('login');
     Route::post('login', [LoginController::class, 'store'])->middleware('throttle:10,1');
+    Route::get('forgot-password', [ForgotPasswordController::class, 'showForgotForm'])->name('password.request');
+    Route::post('forgot-password', [ForgotPasswordController::class, 'sendResetLink'])->middleware('throttle:5,1')->name('password.email');
+    Route::post('forgot-password/reset', [ForgotPasswordController::class, 'verifyOtpReset'])->middleware('throttle:5,1')->name('password.otp-reset');
+    Route::get('reset-password/{token}', [ForgotPasswordController::class, 'showResetForm'])->name('password.reset');
+    Route::post('reset-password', [ForgotPasswordController::class, 'resetPassword'])->middleware('throttle:5,1')->name('password.update');
 });
 
 Route::middleware('auth')->group(function () {
@@ -45,8 +51,9 @@ Route::middleware('auth')->group(function () {
     Route::put('profile', [ProfileController::class, 'update'])->name('profile.update')->middleware('role:any');
     Route::get('profile-photo/{filename}', [ProfileController::class, 'photo'])->where('filename', '[A-Za-z0-9._-]+')->name('profile.photo');
     Route::get('storage/profiles/{filename}', [ProfileController::class, 'photo'])->where('filename', '[A-Za-z0-9._-]+');
-    Route::get('profile/{employee}', [ProfileController::class, 'show'])->name('profile.view')->middleware('role:management');
-    Route::put('profile/{employee}', [ProfileController::class, 'update'])->name('profile.update.other')->middleware('role:management');
+    Route::get('profile/{employee:emp_id}', [ProfileController::class, 'show'])->name('profile.view')->middleware('role:management');
+    Route::put('profile/{employee:emp_id}', [ProfileController::class, 'update'])->name('profile.update.other')->middleware('role:management');
+    Route::post('classes/promote', [ClassController::class, 'promote'])->name('classes.promote')->middleware('role:management');
     Route::resource('classes', ClassController::class)->except(['show', 'edit', 'create'])->middleware('role:management');
     Route::resource('subjects', SubjectController::class)->except(['show', 'edit', 'create'])->middleware('role:management');
 
@@ -87,6 +94,7 @@ Route::middleware('auth')->group(function () {
     Route::get('workload', [WorkloadController::class, 'index'])->name('workload.index')->middleware('role:admin,principal,hod');
     Route::post('workload', [WorkloadController::class, 'store'])->name('workload.store')->middleware('role:admin,principal,hod');
     Route::put('workload/{workload}', [WorkloadController::class, 'update'])->name('workload.update')->middleware('role:admin,principal,hod');
+    Route::delete('workload/{workload}', [WorkloadController::class, 'destroy'])->name('workload.destroy')->middleware('role:admin,principal,hod');
 
     Route::resource('lesson-plans', LessonPlanController::class)->except(['show', 'edit', 'create'])->middleware('role:any');
     Route::post('lesson-plans/{lessonPlan}/approve-hod', [LessonPlanController::class, 'approveHod'])->name('lesson-plans.approve-hod')->middleware('role:hod,principal,admin');

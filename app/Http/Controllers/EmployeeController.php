@@ -2,9 +2,9 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Department;
 use App\Models\Employee;
 use App\Rules\StrongPassword;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
@@ -40,7 +40,7 @@ class EmployeeController extends Controller
     {
         $user = Auth::user();
 
-        $employees = Employee::select(['id', 'emp_id', 'department_id', 'name', 'designation', 'mode', 'role', 'is_active'])
+        $employees = Employee::select(['id', 'emp_id', 'department_id', 'name', 'email', 'designation', 'mode', 'role', 'is_active'])
             ->with('department:id,name')
             ->when(request('department_id'), fn($q, $v) => $q->where('department_id', $v))
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
@@ -52,6 +52,7 @@ class EmployeeController extends Controller
                 'emp_id' => $e->emp_id,
                 'department_id' => $e->department_id,
                 'name' => $e->name,
+                'email' => $e->email,
                 'designation' => $e->designation,
                 'mode' => $e->mode ?? 'permanent',
                 'role' => $e->role,
@@ -60,12 +61,16 @@ class EmployeeController extends Controller
                 'department' => $e->department ? ['id' => $e->department->id, 'name' => $e->department->name] : null,
             ]);
 
-        $departments = Department::orderBy('name')->get(['id', 'name']);
+        $departments = array_map(
+            fn ($d) => ['id' => $d['id'], 'name' => $d['name']],
+            ReferenceCache::departments()
+        );
 
         return Inertia::render('Employees/Index', [
             'employees' => $employees,
             'departments' => $departments,
             'filters' => request()->only(['department_id']),
+            'assignableRoles' => $this->assignableRoles(),
         ]);
     }
 
@@ -85,6 +90,7 @@ class EmployeeController extends Controller
             'emp_id' => 'required|string|max:50|unique:employees,emp_id',
             'department_id' => 'required|integer|exists:departments,id',
             'name' => 'required|string|max:255',
+            'email' => 'required|email|max:100|unique:employees,email',
             'designation' => 'nullable|string|max:255',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
             'role' => ['required', 'string', Rule::in($assignable)],
@@ -92,6 +98,7 @@ class EmployeeController extends Controller
         ]);
 
         $data['password'] = Hash::make($data['password']);
+        $data['designation'] = $data['designation'] ?? '';
         $data['is_active'] = true;
         $data['mode'] = $data['mode'] ?? 'permanent';
         $data['must_change_password'] = true;
@@ -137,6 +144,7 @@ class EmployeeController extends Controller
             'emp_id' => 'required|string|max:50|unique:employees,emp_id,' . $employee->id,
             'department_id' => 'required|integer|exists:departments,id',
             'name' => 'required|string|max:255',
+            'email' => 'nullable|email|max:100|unique:employees,email,' . $employee->id,
             'designation' => 'nullable|string|max:255',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
             'role' => ['required', 'string', $roleRule],
@@ -154,6 +162,8 @@ class EmployeeController extends Controller
             $data['password'] = Hash::make(request('password'));
             $data['must_change_password'] = true;
         }
+
+        $data['designation'] = $data['designation'] ?? '';
 
         $employee->update($data);
         audit_log('employee_update', "Updated employee: {$data['emp_id']} - {$data['name']}");

@@ -2,12 +2,23 @@
 
 namespace App\Models;
 
+use App\Services\ReferenceCache;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 
 class Employee extends Authenticatable
 {
     use HasFactory;
+
+    protected static function booted(): void
+    {
+        static::saved(function (self $employee) {
+            if ($employee->wasRecentlyCreated || $employee->wasChanged(['name', 'emp_id', 'designation', 'department_id', 'is_active'])) {
+                ReferenceCache::forget(ReferenceCache::KEY_ACTIVE_EMPLOYEES);
+            }
+        });
+        static::deleted(fn () => ReferenceCache::forget(ReferenceCache::KEY_ACTIVE_EMPLOYEES));
+    }
 
     /**
      * Ordered role hierarchy. Higher number == more authority.

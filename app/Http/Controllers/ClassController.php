@@ -18,6 +18,7 @@ class ClassController extends Controller
     public function index()
     {
         $user = Auth::user();
+        SchoolClass::syncBatchPromotionsIfNeeded();
 
         $classes = SchoolClass::select(['id', 'name', 'department_id', 'program_type', 'batch_year', 'year', 'block', 'floor'])
             ->with('department:id,name')
@@ -54,11 +55,15 @@ class ClassController extends Controller
             'name' => 'required|string|max:255',
             'department_id' => 'required|integer|exists:departments,id',
             'program_type' => 'required|string|in:UG,PG',
-            'batch_year' => 'nullable|integer|min:1900|max:2200',
-            'year' => 'nullable|string|max:5',
+            'batch_year' => 'nullable|string|max:50',
+            'year' => 'nullable|string|max:20',
             'block' => 'nullable|string|in:Main,Old,New',
             'floor' => 'nullable|string|in:Ground,Floor 1,Floor 2',
         ]);
+
+        if (empty($data['year']) && !empty($data['batch_year'])) {
+            $data['year'] = SchoolClass::resolveAcademicYear($data['batch_year'], $data['program_type']);
+        }
 
         SchoolClass::create($data);
         audit_log('class_create', "Created class: {$data['name']}");
@@ -76,11 +81,15 @@ class ClassController extends Controller
             'name' => 'required|string|max:255',
             'department_id' => 'required|integer|exists:departments,id',
             'program_type' => 'required|string|in:UG,PG',
-            'batch_year' => 'nullable|integer|min:1900|max:2200',
-            'year' => 'nullable|string|max:5',
+            'batch_year' => 'nullable|string|max:50',
+            'year' => 'nullable|string|max:20',
             'block' => 'nullable|string|in:Main,Old,New',
             'floor' => 'nullable|string|in:Ground,Floor 1,Floor 2',
         ]);
+
+        if (empty($data['year']) && !empty($data['batch_year'])) {
+            $data['year'] = SchoolClass::resolveAcademicYear($data['batch_year'], $data['program_type']);
+        }
 
         $class->update($data);
         audit_log('class_update', "Updated class: {$data['name']}");
@@ -99,5 +108,21 @@ class ClassController extends Controller
         audit_log('class_delete', "Deleted class: {$class->name}");
 
         return redirect()->back()->with('success', 'Class deleted successfully');
+    }
+
+    public function promote()
+    {
+        if (!$this->canModify()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $updated = SchoolClass::syncBatchPromotions();
+        audit_log('class_promote', "Synced batch year promotion ({$updated} class(es) updated)");
+
+        $message = $updated > 0
+            ? "Updated academic year for {$updated} class(es)."
+            : 'All classes are already up to date for the current academic year.';
+
+        return redirect()->back()->with('success', $message);
     }
 }

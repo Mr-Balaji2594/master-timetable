@@ -36,8 +36,26 @@ const buildBatchYearOptions = (programType) => {
 };
 
 const buildAcademicYearOptions = (programType) => {
-    const years = programType === "PG" ? ["I", "II"] : ["I", "II", "III"];
+    const years =
+        programType === "PG"
+            ? ["I", "II", "Passed Out"]
+            : ["I", "II", "III", "Passed Out"];
     return years.map((y) => ({ value: y, label: y }));
+};
+
+const resolveAcademicYearFromBatch = (batchYear, programType, startMonth = 6) => {
+    const m = String(batchYear || "").trim().match(/^(\d{4})-(\d{4})$/);
+    if (!m) return "";
+    const start = Number(m[1]);
+    const end = Number(m[2]);
+    const now = new Date();
+    const refStart = now.getMonth() + 1 >= Number(startMonth || 6) ? now.getFullYear() : now.getFullYear() - 1;
+    if (refStart >= end) return "Passed Out";
+    const duration = end > start ? end - start : programType === "PG" ? 2 : 3;
+    const yearNum = refStart - start + 1;
+    if (yearNum < 1) return "I";
+    const roman = { 1: "I", 2: "II", 3: "III", 4: "IV", 5: "V" };
+    return yearNum <= duration ? roman[yearNum] || String(yearNum) : "Passed Out";
 };
 
 const programTypeOptions = ["UG", "PG"].map((p) => ({ value: p, label: p }));
@@ -53,8 +71,9 @@ const floorOptions = ["Ground", "Floor 1", "Floor 2"].map((f) => ({
 }));
 
 export default function Index({ classes, departments }) {
-    const { auth } = usePage().props;
+    const { auth, settings } = usePage().props;
     const user = auth?.user;
+    const startMonth = Number(settings?.academic_year_start_month) || 6;
     const canManage = ["admin", "super_admin", "principal"].includes(
         user?.role,
     );
@@ -66,6 +85,7 @@ export default function Index({ classes, departments }) {
         handleSubmit,
         watch,
         reset,
+        setValue,
         setError,
         formState: { errors },
     } = useForm({
@@ -82,6 +102,7 @@ export default function Index({ classes, departments }) {
     });
 
     const programType = watch("program_type");
+    const batchYear = watch("batch_year");
     const batchYearOptions = useMemo(
         () => buildBatchYearOptions(programType),
         [programType],
@@ -101,6 +122,14 @@ export default function Index({ classes, departments }) {
         }
         prevProgramType.current = programType;
     }, [programType, reset]);
+
+    useEffect(() => {
+        if (!show || viewOnly || !batchYear) return;
+        const computed = resolveAcademicYearFromBatch(batchYear, programType, startMonth);
+        if (computed) {
+            setValue("year", computed);
+        }
+    }, [batchYear, programType, startMonth, show, viewOnly, setValue]);
 
     const defaults = {
         name: "",
@@ -203,7 +232,21 @@ export default function Index({ classes, departments }) {
                     ),
             },
             { header: "Batch Year", accessorKey: "batch_year" },
-            { header: "Academic Year", accessorKey: "year" },
+            {
+                header: "Academic Year",
+                accessorKey: "year",
+                cell: ({ getValue }) => {
+                    const val = getValue();
+                    if (val === "Passed Out") {
+                        return (
+                            <span className="badge bg-secondary">
+                                Passed Out
+                            </span>
+                        );
+                    }
+                    return val || "—";
+                },
+            },
             {
                 header: "Block",
                 accessorKey: "block",
@@ -277,12 +320,28 @@ export default function Index({ classes, departments }) {
 
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
+                    <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
                         <h5 className="mb-0">All Classes</h5>
                         {canManage && (
-                            <Button onClick={openCreate}>
-                                <i className="bi bi-plus-lg me-1"></i>Add
-                            </Button>
+                            <div className="d-flex gap-2">
+                                <Button
+                                    variant="outline-primary"
+                                    size="sm"
+                                    onClick={() =>
+                                        router.post(
+                                            "/classes/promote",
+                                            {},
+                                            { preserveState: true },
+                                        )
+                                    }
+                                >
+                                    <i className="bi bi-arrow-up-circle me-1"></i>
+                                    Sync Promotion
+                                </Button>
+                                <Button size="sm" onClick={openCreate}>
+                                    <i className="bi bi-plus-lg me-1"></i>Add
+                                </Button>
+                            </div>
                         )}
                     </div>
                     <DataTable data={classes} columns={columns} searchable />

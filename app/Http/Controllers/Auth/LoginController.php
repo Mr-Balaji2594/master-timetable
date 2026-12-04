@@ -3,8 +3,8 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
-use App\Models\Department;
 use App\Models\LoginAttempt;
+use App\Services\ReferenceCache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
@@ -18,7 +18,10 @@ class LoginController extends Controller
         }
 
         return Inertia::render('Auth/Login', [
-            'departments' => Department::orderBy('name')->get(['id', 'name']),
+            'departments' => array_map(
+                fn ($d) => ['id' => $d['id'], 'name' => $d['name']],
+                ReferenceCache::departments()
+            ),
         ]);
     }
 
@@ -70,6 +73,7 @@ class LoginController extends Controller
             }
 
             $request->session()->regenerate();
+            $request->session()->flash('show_login_alerts', true);
             record_login_attempt($credentials['emp_id'], true);
             audit_log('login', "User {$credentials['emp_id']} logged in");
 

@@ -4,9 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Compensation;
 use App\Models\Employee;
-use App\Models\SchoolClass;
-use App\Models\Subject;
 use App\Models\SubstitutionDuty;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -62,70 +61,86 @@ class SubstitutionController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $deptId = (int) $user->department_id;
 
-        $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
-            : null;
-
-        $substitutions = SubstitutionDuty::select([
-                'id', 'original_employee_id', 'substitute_employee_id',
-                'class_id', 'subject_id', 'day_of_week', 'period_no',
-                'leave_date', 'status', 'compensated', 'compensation_hours',
-            ])
-            ->with([
-                'originalEmployee:id,name',
-                'substituteEmployee:id,name',
-                'class:id,name',
-                'subject:id,name',
-            ])
-            ->when($user->isHOD(), fn($q) => $q->where(function ($q) use ($user, $deptEmployeeIds) {
-                $q->whereIn('original_employee_id', $deptEmployeeIds)
-                    ->orWhereIn('substitute_employee_id', $deptEmployeeIds)
-                    ->orWhere('original_employee_id', $user->id)
-                    ->orWhere('substitute_employee_id', $user->id);
+        $substitutions = SubstitutionDuty::query()
+            ->leftJoin('employees as orig', 'orig.id', '=', 'substitution_duties.original_employee_id')
+            ->leftJoin('employees as sub', 'sub.id', '=', 'substitution_duties.substitute_employee_id')
+            ->leftJoin('classes as cls', 'cls.id', '=', 'substitution_duties.class_id')
+            ->leftJoin('subjects as subj', 'subj.id', '=', 'substitution_duties.subject_id')
+            ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $deptId) {
+                $q->where('orig.department_id', $deptId)
+                    ->orWhere('sub.department_id', $deptId)
+                    ->orWhere('substitution_duties.original_employee_id', $user->id)
+                    ->orWhere('substitution_duties.substitute_employee_id', $user->id);
             }))
-            ->when($user->isStaff(), fn($q) => $q->where(function ($q) use ($user) {
-                $q->where('substitute_employee_id', $user->id)
-                    ->orWhere('original_employee_id', $user->id);
+            ->when($user->isStaff(), fn ($q) => $q->where(function ($q) use ($user) {
+                $q->where('substitution_duties.substitute_employee_id', $user->id)
+                    ->orWhere('substitution_duties.original_employee_id', $user->id);
             }))
-            ->when(!$user->isAdmin(), fn($q) => $q->where('compensated', false))
-            ->orderByDesc('leave_date')
+            ->when(!$user->isAdmin(), fn ($q) => $q->where('substitution_duties.compensated', false))
+            ->orderByDesc('substitution_duties.leave_date')
             ->limit(500)
-            ->get()
-            ->map(fn($s) => [
-                'id' => $s->id,
-                'original_employee_id' => $s->original_employee_id,
-                'substitute_employee_id' => $s->substitute_employee_id,
-                'class_id' => $s->class_id,
-                'subject_id' => $s->subject_id,
-                'day_of_week' => $s->day_of_week,
-                'period_no' => $s->period_no,
-                'leave_date' => $s->leave_date,
+            ->toBase()
+            ->get([
+                'substitution_duties.id',
+                'substitution_duties.original_employee_id',
+                'substitution_duties.substitute_employee_id',
+                'substitution_duties.class_id',
+                'substitution_duties.subject_id',
+                'substitution_duties.day_of_week',
+                'substitution_duties.period_no',
+                'substitution_duties.leave_date',
+                'substitution_duties.status',
+                'substitution_duties.compensated',
+                'substitution_duties.compensation_hours',
+                'orig.name as orig_name',
+                'sub.name as sub_name',
+                'cls.name as class_name',
+                'subj.name as subject_name',
+            ])
+            ->map(fn ($s) => [
+                'id' => (int) $s->id,
+                'original_employee_id' => $s->original_employee_id !== null ? (int) $s->original_employee_id : null,
+                'substitute_employee_id' => $s->substitute_employee_id !== null ? (int) $s->substitute_employee_id : null,
+                'class_id' => $s->class_id !== null ? (int) $s->class_id : null,
+                'subject_id' => $s->subject_id !== null ? (int) $s->subject_id : null,
+                'day_of_week' => (int) $s->day_of_week,
+                'period_no' => (int) $s->period_no,
+                'leave_date' => $s->leave_date ? date('d/m/Y', strtotime((string) $s->leave_date)) : null,
                 'status' => $s->status,
                 'compensated' => (bool) $s->compensated,
                 'compensation_hours' => $s->compensation_hours,
-                'original_employee' => $s->originalEmployee ? ['id' => $s->originalEmployee->id, 'name' => $s->originalEmployee->name] : null,
-                'substitute_employee' => $s->substituteEmployee ? ['id' => $s->substituteEmployee->id, 'name' => $s->substituteEmployee->name] : null,
-                'class' => $s->class ? ['id' => $s->class->id, 'name' => $s->class->name] : null,
-                'subject' => $s->subject ? ['id' => $s->subject->id, 'name' => $s->subject->name] : null,
+                'original_employee' => $s->orig_name !== null ? ['id' => (int) $s->original_employee_id, 'name' => $s->orig_name] : null,
+                'substitute_employee' => $s->sub_name !== null ? ['id' => (int) $s->substitute_employee_id, 'name' => $s->sub_name] : null,
+                'class' => $s->class_name !== null ? ['id' => (int) $s->class_id, 'name' => $s->class_name] : null,
+                'subject' => $s->subject_name !== null ? ['id' => (int) $s->subject_id, 'name' => $s->subject_name] : null,
             ]);
 
-        $classes = SchoolClass::with('department:id,name')->orderBy('name')->get(['id', 'name', 'department_id', 'year']);
-        $subjects = Subject::orderBy('name')->get(['id', 'name']);
+        $classes = collect(ReferenceCache::classes())
+            ->map(fn ($c) => [
+                'id' => $c['id'],
+                'name' => $c['name'],
+                'department_id' => $c['department_id'],
+                'year' => $c['year'],
+                'department' => $c['department'] ? ['id' => $c['department']['id'], 'name' => $c['department']['name']] : null,
+            ])
+            ->values();
 
-        // Load all staff/HOD employees in one query; derive the dept-scoped list in PHP.
-        $allEmployees = Employee::where('is_active', true)
-            ->whereIn('role', ['hod', 'staff'])
-            ->orderBy('name')
-            ->get(['id', 'name', 'department_id']);
+        $subjects = collect(ReferenceCache::subjects())
+            ->map(fn ($s) => ['id' => $s['id'], 'name' => $s['name']])
+            ->values();
+
+        $allEmployees = collect(ReferenceCache::activeEmployees())
+            ->filter(fn ($e) => in_array($e['role'] ?? null, ['hod', 'staff'], true))
+            ->values();
 
         $employees = $user->isHOD()
-            ? $allEmployees->where('department_id', $user->department_id)->values()
+            ? $allEmployees->where('department_id', $deptId)->values()
             : $allEmployees;
 
-        // Strip department_id from the final payload (not needed by the frontend).
-        $allEmployees = $allEmployees->map(fn($e) => ['id' => $e->id, 'name' => $e->name])->values();
-        $employees = $employees->map(fn($e) => ['id' => $e->id, 'name' => $e->name])->values();
+        $allEmployees = $allEmployees->map(fn ($e) => ['id' => $e['id'], 'name' => $e['name']])->values();
+        $employees = $employees->map(fn ($e) => ['id' => $e['id'], 'name' => $e['name']])->values();
 
         return Inertia::render('Substitution/Index', [
             'substitutions' => $substitutions,

@@ -1,4 +1,4 @@
-import { useForm, Head, usePage } from "@inertiajs/react";
+import { useForm, Head, Link, usePage } from "@inertiajs/react";
 import { useState } from "react";
 import { Alert, Button, Form } from "react-bootstrap";
 import Select2 from "../../Components/Select2";
@@ -42,6 +42,17 @@ export default function Login({ departments }) {
                     <h3>Welcome Back</h3>
                     <p className="login-subtitle">Sign in to your account</p>
                 </div>
+
+                {flash?.success && (
+                    <Alert
+                        variant="success"
+                        className="d-flex align-items-start gap-2 py-2 px-3"
+                        style={{ fontSize: "14px", borderRadius: "10px" }}
+                    >
+                        <i className="bi bi-check-circle-fill fs-5 flex-shrink-0 mt-1"></i>
+                        <div>{flash.success.message || flash.success}</div>
+                    </Alert>
+                )}
 
                 {flash?.error && (
                     <Alert
@@ -137,9 +148,17 @@ export default function Login({ departments }) {
                     </Form.Group>
 
                     <Form.Group className="mb-4">
-                        <Form.Label>
-                            <i className="bi bi-lock me-1"></i> Password
-                        </Form.Label>
+                        <div className="d-flex justify-content-between align-items-center">
+                            <Form.Label className="mb-1">
+                                <i className="bi bi-lock me-1"></i> Password
+                            </Form.Label>
+                            <Link
+                                href="/forgot-password"
+                                className="text-decoration-none small fw-semibold"
+                            >
+                                Reset Password via OTP?
+                            </Link>
+                        </div>
                         <div className="input-group">
                             <span className="input-group-text">
                                 <i className="bi bi-key"></i>

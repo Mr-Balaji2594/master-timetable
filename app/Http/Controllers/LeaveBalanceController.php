@@ -12,7 +12,16 @@ class LeaveBalanceController extends Controller
     {
         $user = Auth::user();
 
-        $employees = Employee::when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
+        $employees = Employee::select([
+                'id', 'emp_id', 'name', 'department_id',
+                'total_leave_per_year', 'casual_leave_limit', 'medical_leave_limit',
+                'onduty_leave_limit', 'early_permission_limit', 'late_permission_limit',
+                'deputation_limit', 'earned_leave_limit',
+                'casual_leave_availed', 'medical_leave_availed', 'onduty_leave_availed',
+                'early_permission_availed', 'late_permission_availed',
+                'deputation_availed', 'earned_leave_availed', 'loss_of_pay_availed',
+            ])
+            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
             ->get()
             ->map(fn($e) => [

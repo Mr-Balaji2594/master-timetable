@@ -25,6 +25,7 @@ class BookingRequestApiController extends Controller
 
         $queries = BookingRequest::with([
             'employee:id,emp_id,name,department_id',
+            'department:id,name',
             'admin:id,name',
             'items:id,booking_request_id,resource_unit_id,booking_start,booking_end,status',
             'items.resourceUnit:id,resource_id,unit_number',
@@ -111,7 +112,7 @@ class BookingRequestApiController extends Controller
         $employeeId = $request->query('employee_id');
         $search = $request->query('search');
 
-        $queries = BookingRequest::with(['employee:id,emp_id,name,department_id', 'admin:id,name']);
+        $queries = BookingRequest::with(['employee:id,emp_id,name,department_id', 'department:id,name', 'admin:id,name']);
 
         if ($status !== 'all') {
             $queries->where('status', $status);
@@ -164,7 +165,7 @@ class BookingRequestApiController extends Controller
             ], 403);
         }
 
-        $bookingRequest = BookingRequest::with(['employee', 'admin', 'items.resourceUnit.resource'])->findOrFail($id);
+        $bookingRequest = BookingRequest::with(['employee', 'department:id,name', 'admin', 'items.resourceUnit.resource'])->findOrFail($id);
 
         return response()->json([
             'success' => true,

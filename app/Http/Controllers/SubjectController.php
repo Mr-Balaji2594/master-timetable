@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Department;
 use App\Models\Subject;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -24,6 +24,7 @@ class SubjectController extends Controller
                 'lecture_hours_per_week', 'year', 'sem', 'sem_mode', 'is_common',
             ])
             ->with('department:id,name')
+            ->forActiveSemester()
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
             ->get()
@@ -41,12 +42,53 @@ class SubjectController extends Controller
                 'department' => $s->department ? ['id' => $s->department->id, 'name' => $s->department->name] : null,
             ]);
 
-        $departments = Department::orderBy('name')->get(['id', 'name']);
+        $departments = array_map(
+            fn ($d) => ['id' => $d['id'], 'name' => $d['name']],
+            ReferenceCache::departments()
+        );
 
         return Inertia::render('Subjects/Index', [
             'subjects' => $subjects,
             'departments' => $departments,
         ]);
+    }
+
+    private function validateSubjectData(?Subject $existing = null): array
+    {
+        $uniqueCodeRule = 'required|string|max:50|unique:subjects,code';
+        if ($existing) {
+            $uniqueCodeRule .= ',' . $existing->id;
+        }
+
+        $data = request()->validate([
+            'name' => 'required|string|max:255',
+            'code' => $uniqueCodeRule,
+            'department_id' => 'required|integer|exists:departments,id',
+            'credits' => 'nullable|integer|min:0',
+            'lecture_hours_per_week' => 'nullable|integer|min:0',
+            'year' => 'nullable|string|max:10',
+            'sem' => 'nullable|string|max:10',
+            'sem_mode' => 'nullable|string|in:Odd,Even,odd,even',
+            'is_common' => 'nullable|boolean',
+        ]);
+
+        if (!empty($data['sem_mode'])) {
+            $data['sem_mode'] = ucfirst(strtolower($data['sem_mode']));
+        } elseif (!empty($data['sem'])) {
+            $sem = strtoupper(trim((string) $data['sem']));
+            if (in_array($sem, ['I', 'III', 'V', '1', '3', '5'], true)) {
+                $data['sem_mode'] = 'Odd';
+            } elseif (in_array($sem, ['II', 'IV', 'VI', '2', '4', '6'], true)) {
+                $data['sem_mode'] = 'Even';
+            }
+        }
+
+        $user = Auth::user();
+        if ($user->isHOD()) {
+            $data['department_id'] = $user->department_id;
+        }
+
+        return $data;
     }
 
     public function store()
@@ -55,22 +97,7 @@ class SubjectController extends Controller
             abort(403, 'Unauthorized');
         }
 
-        $data = request()->validate([
-            'name' => 'required|string|max:255',
-            'code' => 'required|string|max:50|unique:subjects,code',
-            'department_id' => 'required|integer|exists:departments,id',
-            'credits' => 'nullable|integer|min:0',
-            'lecture_hours_per_week' => 'nullable|integer|min:0',
-            'year' => 'nullable|string|max:10',
-            'sem' => 'nullable|string|max:10',
-            'sem_mode' => 'nullable|string|max:50',
-            'is_common' => 'nullable|boolean',
-        ]);
-
-        $user = Auth::user();
-        if ($user->isHOD()) {
-            $data['department_id'] = $user->department_id;
-        }
+        $data = $this->validateSubjectData();
 
         Subject::create($data);
         audit_log('subject_create', "Created subject: {$data['name']} ({$data['code']})");
@@ -89,21 +116,7 @@ class SubjectController extends Controller
             return redirect()->back()->with('error', 'You can only update subjects in your own department');
         }
 
-        $data = request()->validate([
-            'name' => 'required|string|max:255',
-            'code' => 'required|string|max:50|unique:subjects,code,' . $subject->id,
-            'department_id' => 'required|integer|exists:departments,id',
-            'credits' => 'nullable|integer|min:0',
-            'lecture_hours_per_week' => 'nullable|integer|min:0',
-            'year' => 'nullable|string|max:10',
-            'sem' => 'nullable|string|max:10',
-            'sem_mode' => 'nullable|string|max:50',
-            'is_common' => 'nullable|boolean',
-        ]);
-
-        if ($user->isHOD()) {
-            $data['department_id'] = $user->department_id;
-        }
+        $data = $this->validateSubjectData($subject);
 
         $subject->update($data);
         audit_log('subject_update', "Updated subject: {$data['name']} ({$data['code']})");

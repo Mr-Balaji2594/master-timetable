@@ -28,8 +28,9 @@ class StaffSubjectController extends Controller
             ->orderBy('name')
             ->get(['id', 'emp_id', 'name', 'department_id']);
 
-        $assignments = EmployeeSubject::select(['id', 'employee_id', 'subject_id'])
+        $assignments = EmployeeSubject::select(['id', 'employee_id', 'subject_id', 'semester'])
             ->with(['employee:id,emp_id,name,department_id', 'employee.department:id,name', 'subject:id,name,code'])
+            ->forActiveSemester()
             ->when(!$isFullAccess, fn($q) => $q->whereIn('employee_id', $employees->pluck('id')))
             ->orderBy('employee_id')
             ->get()
@@ -37,11 +38,13 @@ class StaffSubjectController extends Controller
                 'id' => $a->id,
                 'employee_id' => $a->employee_id,
                 'subject_id' => $a->subject_id,
+                'semester' => $a->semester,
                 'employee' => $a->employee ? ['id' => $a->employee->id, 'emp_id' => $a->employee->emp_id, 'name' => $a->employee->name, 'department' => $a->employee->department?->name] : null,
                 'subject' => $a->subject ? ['id' => $a->subject->id, 'name' => $a->subject->name, 'code' => $a->subject->code] : null,
             ]);
 
         $subjects = Subject::with('department:id,name')
+            ->forActiveSemester()
             ->when(!$isFullAccess && !$user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('department_id')
             ->orderBy('name')
@@ -77,19 +80,31 @@ class StaffSubjectController extends Controller
             }
         }
 
-        $created = 0;
-        foreach ($data['subject_ids'] as $subjectId) {
-            $exists = EmployeeSubject::where('employee_id', $data['employee_id'])
-                ->where('subject_id', $subjectId)
-                ->exists();
+        $activeSemester = setting('academic_semester', 'Odd');
 
-            if (!$exists) {
-                EmployeeSubject::create([
+        $existingIds = EmployeeSubject::where('employee_id', $data['employee_id'])
+            ->forActiveSemester($activeSemester)
+            ->whereIn('subject_id', $data['subject_ids'])
+            ->pluck('subject_id')
+            ->flip()
+            ->all();
+
+        $now = now();
+        $rowsToInsert = [];
+        foreach (array_unique($data['subject_ids']) as $subjectId) {
+            if (!isset($existingIds[$subjectId])) {
+                $rowsToInsert[] = [
                     'employee_id' => $data['employee_id'],
                     'subject_id' => $subjectId,
-                ]);
-                $created++;
+                    'semester' => $activeSemester,
+                    'created_at' => $now,
+                ];
             }
+        }
+
+        $created = count($rowsToInsert);
+        if ($created > 0) {
+            EmployeeSubject::insert($rowsToInsert);
         }
 
         if ($created > 0) {

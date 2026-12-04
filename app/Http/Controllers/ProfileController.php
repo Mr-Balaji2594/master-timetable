@@ -6,7 +6,9 @@ use App\Models\Employee;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
+use Intervention\Image\Laravel\Facades\Image;
 
 class ProfileController extends Controller
 {
@@ -74,7 +76,20 @@ class ProfileController extends Controller
             if ($target->photo_path) {
                 Storage::disk('public')->delete($target->photo_path);
             }
-            $validated['photo_path'] = $request->file('photo')->store('profiles', 'public');
+
+            $file = $request->file('photo');
+            try {
+                $image = Image::read($file)->orient()->scaleDown(width: 400, height: 400);
+                $encoded = function_exists('imagewebp')
+                    ? $image->toWebp(80)
+                    : $image->toJpeg(82);
+                $ext = function_exists('imagewebp') ? 'webp' : 'jpg';
+                $path = 'profiles/' . Str::uuid() . '.' . $ext;
+                Storage::disk('public')->put($path, (string) $encoded);
+                $validated['photo_path'] = $path;
+            } catch (\Throwable) {
+                $validated['photo_path'] = $file->store('profiles', 'public');
+            }
         }
 
         unset($validated['photo']);
@@ -103,7 +118,7 @@ class ProfileController extends Controller
         }
 
         return Storage::disk('public')->response($path, null, [
-            'Cache-Control' => 'public, max-age=86400',
+            'Cache-Control' => 'public, max-age=604800',
         ]);
     }
 }

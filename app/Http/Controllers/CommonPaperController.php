@@ -77,17 +77,27 @@ class CommonPaperController extends Controller
             'class_ids.*' => 'integer|exists:classes,id',
         ]);
 
-        foreach ($data['class_ids'] as $classId) {
-            $existing = CommonPaperAllocation::where('class_id', $classId)
-                ->where('subject_id', $data['subject_id'])
-                ->exists();
+        $existingClassIds = CommonPaperAllocation::where('subject_id', $data['subject_id'])
+            ->whereIn('class_id', $data['class_ids'])
+            ->pluck('class_id')
+            ->flip()
+            ->all();
 
-            if (!$existing) {
-                CommonPaperAllocation::create([
+        $now = now();
+        $rowsToInsert = [];
+        foreach (array_unique($data['class_ids']) as $classId) {
+            if (!isset($existingClassIds[$classId])) {
+                $rowsToInsert[] = [
                     'class_id' => $classId,
                     'subject_id' => $data['subject_id'],
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
             }
+        }
+
+        if (!empty($rowsToInsert)) {
+            CommonPaperAllocation::insert($rowsToInsert);
         }
 
         audit_log('common_paper_allocate', "Allocated common paper #{$data['subject_id']} to " . count($data['class_ids']) . " classes");
@@ -108,22 +118,31 @@ class CommonPaperController extends Controller
             'subject_id' => 'required|integer|exists:subjects,id',
         ]);
 
-        $existing = CommonPaperAllocation::where('subject_id', $data['subject_id'])->get();
-
-        $existingClassIds = $existing->pluck('class_id')->toArray();
-        $newClassIds = $data['class_ids'];
+        $existingClassIds = CommonPaperAllocation::where('subject_id', $data['subject_id'])
+            ->pluck('class_id')
+            ->flip()
+            ->all();
+        $newClassIds = array_unique($data['class_ids']);
 
         CommonPaperAllocation::where('subject_id', $data['subject_id'])
             ->whereNotIn('class_id', $newClassIds)
             ->delete();
 
+        $now = now();
+        $rowsToInsert = [];
         foreach ($newClassIds as $classId) {
-            if (!in_array($classId, $existingClassIds)) {
-                CommonPaperAllocation::create([
+            if (!isset($existingClassIds[$classId])) {
+                $rowsToInsert[] = [
                     'class_id' => $classId,
                     'subject_id' => $data['subject_id'],
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
             }
+        }
+
+        if (!empty($rowsToInsert)) {
+            CommonPaperAllocation::insert($rowsToInsert);
         }
 
         audit_log('common_paper_update', "Updated common paper #{$data['subject_id']} allocation");

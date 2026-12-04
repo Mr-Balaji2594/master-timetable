@@ -27,7 +27,7 @@ class WorkloadController extends Controller
         $subjects = Subject::whereNotNull('name')
             ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
-            ->get(['id', 'name', 'code', 'department_id']);
+            ->get(['id', 'name', 'code', 'department_id', 'lecture_hours_per_week']);
 
         return Inertia::render('Workload/Index', [
             'workloads' => $workloads,
@@ -87,5 +87,22 @@ class WorkloadController extends Controller
         audit_log('workload_update', "Updated workload #{$workload->id}: {$data['subject_name']} - {$data['year']} - {$data['total_hours']}h");
 
         return redirect()->back()->with('success', 'Workload entry updated successfully');
+    }
+
+    public function destroy(Workload $workload)
+    {
+        $user = Auth::user();
+
+        if ($user->isStaff() || $user->isHOD()) {
+            if ((int) $workload->department_id !== (int) $user->department_id) {
+                return redirect()->back()->with('error', 'You can only delete workload for your own department');
+            }
+        }
+
+        $label = "{$workload->subject_name} ({$workload->year})";
+        $workload->delete();
+        audit_log('workload_delete', "Deleted workload #{$workload->id}: {$label}");
+
+        return redirect()->back()->with('success', 'Workload entry deleted successfully');
     }
 }

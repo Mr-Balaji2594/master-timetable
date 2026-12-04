@@ -336,6 +336,16 @@ class EarnedLeaveController extends Controller
         $currentStreak = 0;
         $creditsAdded = 0;
 
+        $existingCredits = ($doCredit && $employee !== null)
+            ? EarnedLeaveCredit::where('employee_id', $employee->id)
+                ->pluck('credit_date')
+                ->map(fn($d) => Carbon::parse($d)->toDateString())
+                ->flip()
+                ->all()
+            : [];
+        $newCredits = [];
+        $now = now();
+
         $walk = Carbon::parse($punchDates[0]);
         $end = Carbon::parse($punchDates[count($punchDates) - 1]);
 
@@ -352,16 +362,15 @@ class EarnedLeaveController extends Controller
             } elseif (isset($punchSet[$date])) {
                 $streak++;
                 if ($doCredit && $employee !== null && $streak >= self::EL_THRESHOLD) {
-                    $already = EarnedLeaveCredit::where('employee_id', $employee->id)
-                        ->where('credit_date', $date)
-                        ->exists();
-                    if (!$already) {
-                        EarnedLeaveCredit::create([
+                    if (!isset($existingCredits[$date])) {
+                        $existingCredits[$date] = true;
+                        $newCredits[] = [
                             'employee_id' => $employee->id,
                             'credit_date' => $date,
                             'consecutive_days' => self::EL_THRESHOLD,
-                        ]);
-                        $employee->increment('earned_leave_limit');
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ];
                         $creditsAdded++;
                     }
                     $streak = 0;
@@ -372,6 +381,11 @@ class EarnedLeaveController extends Controller
 
             $currentStreak = $streak;
             $walk->addDay();
+        }
+
+        if (!empty($newCredits) && $employee !== null) {
+            EarnedLeaveCredit::insert($newCredits);
+            $employee->increment('earned_leave_limit', count($newCredits));
         }
 
         return [

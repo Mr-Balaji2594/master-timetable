@@ -3,10 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Models\Employee;
-use App\Models\SchoolClass;
-use App\Models\Subject;
 use App\Models\TimetableSlot;
+use App\Services\ReferenceCache;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class TimetableController extends Controller
@@ -19,84 +20,124 @@ class TimetableController extends Controller
         $isHodScoped = $isScoped || $user->isHOD();
 
         $deptEmployeeIds = ($isHodScoped && !$user->isStaff())
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            ? Employee::where('department_id', $user->department_id)->pluck('id')->all()
             : null;
 
-        $slots = TimetableSlot::select([
-                'id', 'class_id', 'subject_id', 'employee_id',
-                'day_of_week', 'period_no', 'semester', 'room_no',
-                'combined_group_id', 'status',
-                'hod_approved_by', 'hod_approved_at',
-                'principal_approved_by', 'principal_approved_at',
-            ])
-            ->with([
-                'class:id,name,department_id,year',
-                'class.department:id,name,code',
-                'subject:id,name,code',
-                'employee:id,emp_id,name',
-                'hodApprover:id,name',
-                'principalApprover:id,name',
-            ])
-            ->when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
-            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
+        $slots = TimetableSlot::query()
+            ->when($user->isStaff(), fn($q) => $q->where('timetable.employee_id', $user->id))
+            ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('timetable.employee_id', $deptEmployeeIds))
             ->forActiveSemester()
-            ->when(request('employee_id'), fn($q, $v) => $q->where('employee_id', $v))
-            ->when(request('class_id'), fn($q, $v) => $q->where('class_id', $v))
-            ->when(request('day_of_week'), fn($q, $v) => $q->where('day_of_week', $v))
-            ->orderBy('day_of_week')
-            ->orderBy('period_no')
-            ->orderBy('class_id')
-            ->get()
+            ->when(request('employee_id'), fn($q, $v) => $q->where('timetable.employee_id', $v))
+            ->when(request('class_id'), fn($q, $v) => $q->where('timetable.class_id', $v))
+            ->when(request('day_of_week'), fn($q, $v) => $q->where('timetable.day_of_week', $v))
+            ->leftJoin('classes as cls', 'cls.id', '=', 'timetable.class_id')
+            ->leftJoin('departments as cls_dept', 'cls_dept.id', '=', 'cls.department_id')
+            ->leftJoin('subjects as sub', 'sub.id', '=', 'timetable.subject_id')
+            ->leftJoin('employees as emp', 'emp.id', '=', 'timetable.employee_id')
+            ->leftJoin('employees as hod_emp', 'hod_emp.id', '=', 'timetable.hod_approved_by')
+            ->leftJoin('employees as pri_emp', 'pri_emp.id', '=', 'timetable.principal_approved_by')
+            ->orderBy('timetable.day_of_week')
+            ->orderBy('timetable.period_no')
+            ->orderBy('timetable.class_id')
+            ->toBase()
+            ->get([
+                'timetable.id',
+                'timetable.class_id',
+                'timetable.subject_id',
+                'timetable.employee_id',
+                'timetable.day_of_week',
+                'timetable.period_no',
+                'timetable.semester',
+                'timetable.room_no',
+                'timetable.combined_group_id',
+                'timetable.status',
+                'timetable.hod_approved_by',
+                'timetable.hod_approved_at',
+                'timetable.principal_approved_by',
+                'timetable.principal_approved_at',
+                'cls.name as class_name',
+                'cls.year as class_year',
+                'cls_dept.code as class_dept_code',
+                'cls_dept.name as class_dept_name',
+                'sub.name as subject_name',
+                'sub.code as subject_code',
+                'emp.emp_id as emp_code',
+                'emp.name as emp_name',
+                'hod_emp.name as hod_name',
+                'pri_emp.name as pri_name',
+            ])
             ->map(fn($s) => [
-                'id' => $s->id,
-                'class_id' => $s->class_id,
-                'subject_id' => $s->subject_id,
-                'employee_id' => $s->employee_id,
-                'day_of_week' => $s->day_of_week,
-                'period_no' => $s->period_no,
+                'id' => (int) $s->id,
+                'class_id' => $s->class_id !== null ? (int) $s->class_id : null,
+                'subject_id' => $s->subject_id !== null ? (int) $s->subject_id : null,
+                'employee_id' => $s->employee_id !== null ? (int) $s->employee_id : null,
+                'day_of_week' => (int) $s->day_of_week,
+                'period_no' => (int) $s->period_no,
                 'semester' => $s->semester,
                 'room_no' => $s->room_no,
-                'combined_group_id' => $s->combined_group_id,
+                'combined_group_id' => $s->combined_group_id !== null ? (int) $s->combined_group_id : null,
                 'status' => $s->status,
-                'hod_approved_by' => $s->hod_approved_by,
-                'hod_approved_at' => $s->hod_approved_at?->format('d/m/Y H:i:s'),
-                'principal_approved_by' => $s->principal_approved_by,
-                'principal_approved_at' => $s->principal_approved_at?->format('d/m/Y H:i:s'),
-                'class' => $s->class ? ['id' => $s->class->id, 'name' => $s->class->name, 'year' => $s->class->year, 'dept_code' => $s->class->department?->code, 'department' => $s->class->department?->name] : null,
-                'subject' => $s->subject ? ['id' => $s->subject->id, 'name' => $s->subject->name, 'code' => $s->subject->code] : null,
-                'employee' => $s->employee ? ['id' => $s->employee->id, 'emp_id' => $s->employee->emp_id, 'name' => $s->employee->name] : null,
-                'hod_approver' => $s->hodApprover ? ['id' => $s->hodApprover->id, 'name' => $s->hodApprover->name] : null,
-                'principal_approver' => $s->principalApprover ? ['id' => $s->principalApprover->id, 'name' => $s->principalApprover->name] : null,
+                'hod_approved_by' => $s->hod_approved_by !== null ? (int) $s->hod_approved_by : null,
+                'hod_approved_at' => $s->hod_approved_at ? date('d/m/Y H:i:s', strtotime((string) $s->hod_approved_at)) : null,
+                'principal_approved_by' => $s->principal_approved_by !== null ? (int) $s->principal_approved_by : null,
+                'principal_approved_at' => $s->principal_approved_at ? date('d/m/Y H:i:s', strtotime((string) $s->principal_approved_at)) : null,
+                'class' => $s->class_name !== null ? [
+                    'id' => (int) $s->class_id,
+                    'name' => $s->class_name,
+                    'year' => $s->class_year,
+                    'dept_code' => $s->class_dept_code,
+                    'department' => $s->class_dept_name,
+                ] : null,
+                'subject' => $s->subject_name !== null ? [
+                    'id' => (int) $s->subject_id,
+                    'name' => $s->subject_name,
+                    'code' => $s->subject_code,
+                ] : null,
+                'employee' => $s->emp_name !== null ? [
+                    'id' => (int) $s->employee_id,
+                    'emp_id' => $s->emp_code,
+                    'name' => $s->emp_name,
+                ] : null,
+                'hod_approver' => $s->hod_name !== null ? ['id' => (int) $s->hod_approved_by, 'name' => $s->hod_name] : null,
+                'principal_approver' => $s->pri_name !== null ? ['id' => (int) $s->principal_approved_by, 'name' => $s->pri_name] : null,
             ]);
 
-        $rawClasses = SchoolClass::with('department:id,name,code')
-            ->orderBy('name')
-            ->get(['id', 'name', 'department_id', 'year']);
+        $rawClasses = collect(ReferenceCache::classes());
 
         $allClasses = $rawClasses->map(fn($c) => [
-            'id' => $c->id,
-            'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
-            'department' => $c->department?->name,
-            'dept_code' => $c->department?->code,
+            'id' => $c['id'],
+            'label' => "{$c['name']} - " . ($c['department']['name'] ?? '') . " - {$c['year']}",
+            'department' => $c['department']['name'] ?? null,
+            'dept_code' => $c['department']['code'] ?? null,
         ]);
 
         $classes = ($isHodScoped
-            ? $rawClasses->where('department_id', $user->department_id)->values()
+            ? $rawClasses->where('department_id', (int) $user->department_id)->values()
             : $rawClasses
         )->map(fn($c) => [
-            'id' => $c->id,
-            'label' => "{$c->name} - {$c->department?->name} - {$c->year}",
+            'id' => $c['id'],
+            'label' => "{$c['name']} - " . ($c['department']['name'] ?? '') . " - {$c['year']}",
         ]);
 
-        $employees = Employee::with('department:id,name,code')
-            ->where('is_active', true)
-            ->when($isHodScoped, fn($q) => $q->where('department_id', $user->department_id))
-            ->orderBy('name')
-            ->get(['id', 'emp_id', 'name', 'designation', 'department_id']);
+        $employees = collect(ReferenceCache::activeEmployees())
+            ->when($isHodScoped, fn($c) => $c->where('department_id', (int) $user->department_id)->values())
+            ->map(fn($e) => [
+                'id' => $e['id'],
+                'emp_id' => $e['emp_id'],
+                'name' => $e['name'],
+                'designation' => $e['designation'],
+                'department_id' => $e['department_id'],
+                'department' => $e['department'],
+            ]);
 
-        $subjects = Subject::with('department:id,name,code')
-            ->orderBy('name')
-            ->get(['id', 'name', 'code', 'department_id', 'is_common']);
+        $subjects = collect(ReferenceCache::subjects())->map(fn($s) => [
+            'id' => $s['id'],
+            'name' => $s['name'],
+            'code' => $s['code'],
+            'department_id' => $s['department_id'],
+            'is_common' => $s['is_common'],
+            'department' => $s['department'],
+        ]);
 
         return Inertia::render('Timetable/Index', [
             'slots' => $slots,
@@ -142,9 +183,8 @@ class TimetableController extends Controller
         }
 
         $groupId = $slot->combined_group_id ?? $slot->id;
-        TimetableSlot::where('combined_group_id', $groupId)->orWhere('id', $groupId)->delete();
 
-        return $this->saveSlots($data, $user, 'updated successfully');
+        return $this->saveSlots($data, $user, 'updated successfully', $groupId);
     }
 
     public function destroy(TimetableSlot $slot)
@@ -154,8 +194,7 @@ class TimetableController extends Controller
         $this->authorizeDelete($slot, $user);
 
         $groupId = $slot->combined_group_id ?? $slot->id;
-        $count = TimetableSlot::where('combined_group_id', $groupId)->orWhere('id', $groupId)->count();
-        TimetableSlot::where('combined_group_id', $groupId)->orWhere('id', $groupId)->delete();
+        $count = TimetableSlot::where('combined_group_id', $groupId)->orWhere('id', $groupId)->delete();
 
         audit_log('timetable_delete', "Deleted timetable slot #{$slot->id}" . ($count > 1 ? " (combined group of {$count})" : ''));
 
@@ -327,7 +366,7 @@ class TimetableController extends Controller
         ]);
     }
 
-    private function saveSlots(array $data, $user, string $verb)
+    private function saveSlots(array $data, $user, string $verb, ?int $replaceGroupId = null)
     {
         $classIds = array_merge([$data['class_id']], array_column($data['combined_classes'] ?? [], 'class_id'));
 
@@ -339,40 +378,56 @@ class TimetableController extends Controller
 
         $semester = ! empty($data['semester']) ? $data['semester'] : setting('academic_semester', 'Odd');
 
-        $conflict = $this->findConflicts($classIds, $data['employee_id'], $data['day_of_week'], $data['period_no'], null, $semester);
+        $conflict = $this->findConflicts($classIds, $data['employee_id'], $data['day_of_week'], $data['period_no'], $replaceGroupId, $semester);
         if ($conflict) {
             return redirect()->back()->withErrors($conflict)->withInput();
         }
 
         $roomNo = $data['room_no'] ?? null;
         $status = $data['status'] ?? 'approved';
+        $combinedCount = count($data['combined_classes'] ?? []);
 
-        $primary = TimetableSlot::create([
-            'class_id' => $data['class_id'],
-            'subject_id' => $data['subject_id'],
-            'employee_id' => $data['employee_id'],
-            'day_of_week' => $data['day_of_week'],
-            'period_no' => $data['period_no'],
-            'semester' => $semester,
-            'room_no' => $roomNo,
-            'combined_group_id' => null,
-            'status' => $status,
-        ]);
+        try {
+            DB::transaction(function () use ($data, $semester, $roomNo, $status, $replaceGroupId) {
+                if ($replaceGroupId !== null) {
+                    TimetableSlot::where('combined_group_id', $replaceGroupId)
+                        ->orWhere('id', $replaceGroupId)
+                        ->delete();
+                }
 
-        $combinedCount = 0;
-        foreach (($data['combined_classes'] ?? []) as $combined) {
-            TimetableSlot::create([
-                'class_id' => $combined['class_id'],
-                'subject_id' => $combined['subject_id'],
-                'employee_id' => $data['employee_id'],
-                'day_of_week' => $data['day_of_week'],
-                'period_no' => $data['period_no'],
-                'semester' => $semester,
-                'room_no' => $roomNo,
-                'combined_group_id' => $primary->id,
-                'status' => $status,
-            ]);
-            $combinedCount++;
+                $primary = TimetableSlot::create([
+                    'class_id' => $data['class_id'],
+                    'subject_id' => $data['subject_id'],
+                    'employee_id' => $data['employee_id'],
+                    'day_of_week' => $data['day_of_week'],
+                    'period_no' => $data['period_no'],
+                    'semester' => $semester,
+                    'room_no' => $roomNo,
+                    'combined_group_id' => null,
+                    'status' => $status,
+                ]);
+
+                foreach (($data['combined_classes'] ?? []) as $combined) {
+                    TimetableSlot::create([
+                        'class_id' => $combined['class_id'],
+                        'subject_id' => $combined['subject_id'],
+                        'employee_id' => $data['employee_id'],
+                        'day_of_week' => $data['day_of_week'],
+                        'period_no' => $data['period_no'],
+                        'semester' => $semester,
+                        'room_no' => $roomNo,
+                        'combined_group_id' => $primary->id,
+                        'status' => $status,
+                    ]);
+                }
+            });
+        } catch (QueryException $e) {
+            if (($e->errorInfo[1] ?? null) === 1062) {
+                return redirect()->back()->withErrors([
+                    'class_id' => 'One of the selected classes is already scheduled for this day and period',
+                ])->withInput();
+            }
+            throw $e;
         }
 
         $detail = "Class #{$data['class_id']}, Day {$data['day_of_week']}, Period {$data['period_no']}";
@@ -390,28 +445,38 @@ class TimetableController extends Controller
 
     private function findConflicts(array $classIds, int $employeeId, int $day, int $period, ?int $excludeSlotId = null, ?string $semester = null): ?array
     {
-        $query = TimetableSlot::where('day_of_week', $day)
+        $excludeScope = function ($query) use ($excludeSlotId) {
+            if ($excludeSlotId) {
+                $query->where(function ($q) use ($excludeSlotId) {
+                    $q->where('id', '!=', $excludeSlotId)
+                        ->where(function ($inner) use ($excludeSlotId) {
+                            $inner->whereNull('combined_group_id')
+                                ->orWhere('combined_group_id', '!=', $excludeSlotId);
+                        });
+                });
+            }
+        };
+
+        $employeeConflict = TimetableSlot::where('day_of_week', $day)
             ->where('period_no', $period)
-            ->forActiveSemester($semester);
+            ->forActiveSemester($semester)
+            ->where('employee_id', $employeeId)
+            ->tap($excludeScope)
+            ->exists();
 
-        if ($excludeSlotId) {
-            $query->where(function ($q) use ($excludeSlotId) {
-                $q->where('id', '!=', $excludeSlotId)
-                    ->where(function ($inner) use ($excludeSlotId) {
-                        $inner->whereNull('combined_group_id')
-                            ->orWhere('combined_group_id', '!=', $excludeSlotId);
-                    });
-            });
-        }
-
-        $existing = $query->get(['id', 'class_id', 'employee_id', 'combined_group_id']);
-
-        if ($existing->where('employee_id', $employeeId)->isNotEmpty()) {
+        if ($employeeConflict) {
             return ['employee_id' => 'This employee is already scheduled for this day and period'];
         }
 
-        $busyClassIds = $existing->pluck('class_id')->intersect($classIds);
-        if ($busyClassIds->isNotEmpty()) {
+        // unique_slot is (class_id, day_of_week, period_no, semester).
+        $classConflict = TimetableSlot::where('day_of_week', $day)
+            ->where('period_no', $period)
+            ->forActiveSemester($semester)
+            ->whereIn('class_id', $classIds)
+            ->tap($excludeScope)
+            ->exists();
+
+        if ($classConflict) {
             return ['class_id' => 'One of the selected classes is already scheduled for this day and period'];
         }
 

@@ -2,11 +2,26 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\FiltersByActiveSemester;
+use App\Services\ReferenceCache;
 use Illuminate\Database\Eloquent\Model;
 
 class Subject extends Model
 {
+    use FiltersByActiveSemester;
+
     public $timestamps = false;
+
+    protected static function booted(): void
+    {
+        static::saved(fn () => ReferenceCache::forget(ReferenceCache::KEY_SUBJECTS));
+        static::deleted(fn () => ReferenceCache::forget(ReferenceCache::KEY_SUBJECTS));
+    }
+
+    protected function getSemesterColumn(): string
+    {
+        return 'sem_mode';
+    }
 
     protected $fillable = [
         'name', 'code', 'department_id', 'credits',

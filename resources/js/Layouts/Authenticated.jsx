@@ -1,7 +1,9 @@
 import { Link, usePage, router } from "@inertiajs/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { BellRing, X } from "lucide-react";
 import Swal from "sweetalert2";
 import { toast } from "../Helpers/sweetAlert";
+import { ShadcnBadge } from "../Components/ui/badge";
 
 const DEFAULT_IDLE_TIMEOUT_MINUTES = 15;
 const DEFAULT_WARNING_MINUTES_BEFORE = 1;
@@ -312,12 +314,19 @@ function getPageIcon(path) {
 }
 
 export default function AuthenticatedLayout({ children }) {
-    const { auth } = usePage().props;
+    const { auth, loginAlerts = [] } = usePage().props;
     const url = usePage().url;
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [collapsed, setCollapsed] = useState(false);
     const [pageBusy, setPageBusy] = useState(false);
+    const [alertsDismissed, setAlertsDismissed] = useState(false);
     const user = auth?.user;
+
+    useEffect(() => {
+        if (loginAlerts?.length > 0) {
+            setAlertsDismissed(false);
+        }
+    }, [loginAlerts]);
 
     useEffect(() => {
         const offStart = router.on("start", () => setPageBusy(true));
@@ -331,10 +340,14 @@ export default function AuthenticatedLayout({ children }) {
     const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
     const toggleCollapsed = () => setCollapsed(!collapsed);
 
-    const visibleNav = navigation.filter((item) => {
-        if (item.section) return true;
-        return hasAccess(user, item.roles);
-    });
+    const visibleNav = useMemo(
+        () =>
+            navigation.filter((item) => {
+                if (item.section) return true;
+                return hasAccess(user, item.roles);
+            }),
+        [user?.role],
+    );
 
     const handleLogout = (e) => {
         e.preventDefault();
@@ -509,6 +522,60 @@ export default function AuthenticatedLayout({ children }) {
                 </div>
 
                 <div id="page-content-wrapper">
+                    {!alertsDismissed && loginAlerts?.length > 0 && (
+                        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 shadow-xs no-print">
+                            <div className="flex items-start justify-between gap-3 mb-2">
+                                <div className="flex items-center gap-2 text-amber-900 font-semibold text-sm">
+                                    <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span>Important Actions Required</span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setAlertsDismissed(true)}
+                                    aria-label="Dismiss alerts"
+                                    className="rounded p-1 text-amber-700/70 hover:bg-amber-100 hover:text-amber-900 cursor-pointer border-0 bg-transparent"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                {loginAlerts.map((a, idx) => (
+                                    <div
+                                        key={idx}
+                                        className="flex items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white px-3 py-2"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                                                <span className="truncate">{a.title}</span>
+                                                <ShadcnBadge
+                                                    variant={
+                                                        a.type === "danger"
+                                                            ? "destructive"
+                                                            : a.type === "warning"
+                                                              ? "warning"
+                                                              : "default"
+                                                    }
+                                                    className="!text-[10px] !px-1.5 !py-0 shrink-0"
+                                                >
+                                                    {a.count}
+                                                </ShadcnBadge>
+                                            </div>
+                                            <div className="text-[11px] text-slate-500 truncate">
+                                                {a.message}
+                                            </div>
+                                        </div>
+                                        <Link
+                                            href={a.href}
+                                            onClick={() => setAlertsDismissed(true)}
+                                            className="btn btn-sm btn-outline-primary text-nowrap shrink-0"
+                                        >
+                                            {a.cta}
+                                        </Link>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                     <div key={url} className="page-fade">
                         {children}
                     </div>

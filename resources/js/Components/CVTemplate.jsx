@@ -17,7 +17,7 @@ const WHITE = "#ffffff";
 const styles = StyleSheet.create({
     page: {
         fontSize: 9.5,
-        fontFamily: PDF_FONT_FAMILY,
+        fontFamily: "Helvetica",
         color: INK,
         lineHeight: 1.5,
         backgroundColor: WHITE,

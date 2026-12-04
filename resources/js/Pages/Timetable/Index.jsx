@@ -1,21 +1,22 @@
 import { Head, usePage, router } from "@inertiajs/react";
 import {
     Card,
-    Table,
     Button,
     Modal,
     Form,
     Row,
     Col,
-    Badge,
     Spinner,
 } from "react-bootstrap";
-import { Fragment, useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { Link2, PlusCircle } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import Select2 from "../../Components/Select2";
 import Select2Field from "../../Components/Select2Field";
+import { ShadcnBadge } from "../../Components/ui/badge";
+import { ShadcnCard, CardContent } from "../../Components/ui/card";
 import FormErrors from "../../Components/FormErrors";
 import FlashAlert from "../../Components/FlashAlert";
 import {
@@ -24,6 +25,7 @@ import {
     showError,
 } from "../../Helpers/sweetAlert";
 import AuthenticatedLayout from "../../Layouts/Authenticated";
+import TimetableGrid from "../../Components/Timetable/TimetableGrid";
 
 const dayNames = ["I", "II", "III", "IV", "V", "VI"];
 const DEFAULT_PERIODS = [1, 2, 3, 4, 5, 6];
@@ -40,13 +42,6 @@ const DEPT_COLORS = [
     "#65a30d",
     "#9333ea",
 ];
-
-const STATUS = {
-    pending_hod: { label: "Pending HOD", bg: "warning" },
-    pending_principal: { label: "Pending Principal", bg: "info" },
-    approved: { label: "Approved", bg: "success" },
-    rejected: { label: "Rejected", bg: "danger" },
-};
 
 function deptColor(code) {
     let hash = 0;
@@ -197,21 +192,28 @@ export default function Index({
         }
     }, [mainClassId]);
 
-    const combinedClassIds = combined.map((c) => String(c.class_id));
+    const combinedClassIds = useMemo(
+        () => new Set(combined.map((c) => String(c.class_id))),
+        [combined],
+    );
 
     const combinedClassOptions = useMemo(() => {
         return (allClasses || [])
             .filter(
                 (c) =>
                     String(c.id) !== mainClassId &&
-                    !combinedClassIds.includes(String(c.id)),
+                    !combinedClassIds.has(String(c.id)),
             )
             .map((c) => ({ value: c.id, label: c.label }));
     }, [allClasses, mainClassId, combinedClassIds]);
 
+    const classLabelMap = useMemo(
+        () => new Map((allClasses || []).map((c) => [String(c.id), c.label])),
+        [allClasses],
+    );
+
     const getClassLabel = (id) =>
-        allClasses?.find((c) => String(c.id) === String(id))?.label ||
-        `Class #${id}`;
+        classLabelMap.get(String(id)) || `Class #${id}`;
 
     const getSlotGroup = (s) => {
         const groupId = s.combined_group_id || s.id;
@@ -220,10 +222,16 @@ export default function Index({
         );
     };
 
-    const isCombinedSlot = (s) => {
-        if (s.combined_group_id) return true;
-        return (slots || []).some((x) => x.combined_group_id === s.id);
-    };
+    const combinedLeaderIds = useMemo(() => {
+        const ids = new Set();
+        (slots || []).forEach((x) => {
+            if (x.combined_group_id) ids.add(x.combined_group_id);
+        });
+        return ids;
+    }, [slots]);
+
+    const isCombinedSlot = (s) =>
+        Boolean(s.combined_group_id) || combinedLeaderIds.has(s.id);
 
     const openCreate = (dow, pno) => {
         reset({
@@ -394,47 +402,42 @@ export default function Index({
             );
     };
 
-    const filtered = (slots || []).filter(
-        (s) =>
-            (!filters.employee_id || s.employee_id == filters.employee_id) &&
-            (!filters.class_id || s.class_id == filters.class_id) &&
-            (!filters.day_of_week || s.day_of_week == filters.day_of_week),
+    const filtered = useMemo(
+        () =>
+            (slots || []).filter(
+                (s) =>
+                    (!filters.employee_id ||
+                        s.employee_id == filters.employee_id) &&
+                    (!filters.class_id || s.class_id == filters.class_id) &&
+                    (!filters.day_of_week ||
+                        s.day_of_week == filters.day_of_week),
+            ),
+        [slots, filters.employee_id, filters.class_id, filters.day_of_week],
     );
 
-    const cellMap = useMemo(() => {
+    const cellGroupMap = useMemo(() => {
         const map = {};
+        const groupBuckets = {};
         filtered.forEach((s) => {
-            const key = `${s.day_of_week}-${s.period_no}`;
-            if (!map[key]) map[key] = [];
-            map[key].push(s);
+            const cellKey = `${s.day_of_week}-${s.period_no}`;
+            const groupId = s.combined_group_id || s.id;
+            const bucketKey = `${cellKey}:${groupId}`;
+            if (!groupBuckets[bucketKey]) {
+                const group = { combined: false, slots: [] };
+                groupBuckets[bucketKey] = group;
+                if (!map[cellKey]) map[cellKey] = [];
+                map[cellKey].push(group);
+            }
+            const bucket = groupBuckets[bucketKey];
+            bucket.slots.push(s);
+            if (s.combined_group_id || bucket.slots.length > 1) {
+                bucket.combined = true;
+            }
         });
         return map;
     }, [filtered]);
 
-    const getCellGroups = (dow, pno) => {
-        const cellSlots = cellMap[`${dow}-${pno}`] || [];
-        const groups = [];
-        const used = new Set();
-        cellSlots.forEach((s) => {
-            if (used.has(s.id)) return;
-            const groupId = s.combined_group_id || s.id;
-            const isCombined =
-                !!s.combined_group_id ||
-                cellSlots.some((x) => x.combined_group_id === s.id);
-            if (isCombined) {
-                const members = cellSlots.filter((x) => {
-                    const xGroupId = x.combined_group_id || x.id;
-                    return xGroupId === groupId;
-                });
-                members.forEach((m) => used.add(m.id));
-                groups.push({ combined: true, slots: members });
-            } else {
-                used.add(s.id);
-                groups.push({ combined: false, slots: [s] });
-            }
-        });
-        return groups;
-    };
+    const getCellGroups = (dow, pno) => cellGroupMap[`${dow}-${pno}`] || [];
 
     const [pdfBusy, setPdfBusy] = useState(false);
 
@@ -490,147 +493,24 @@ export default function Index({
     const handlePrintPdf = async () => {
         if (pdfBusy) return;
         setPdfBusy(true);
+        const printWin = window.open("", "_blank");
         try {
+            await new Promise((r) => setTimeout(r, 0));
             const blob = await buildPdfBlob();
             const url = URL.createObjectURL(blob);
-            const iframe = document.createElement("iframe");
-            iframe.setAttribute("aria-hidden", "true");
-            iframe.style.position = "fixed";
-            iframe.style.right = "0";
-            iframe.style.bottom = "0";
-            iframe.style.width = "1px";
-            iframe.style.height = "1px";
-            iframe.style.opacity = "0";
-            iframe.style.border = "none";
-            iframe.onload = () => {
-                setTimeout(() => {
-                    try {
-                        iframe.contentWindow.focus();
-                        iframe.contentWindow.print();
-                    } catch (err) {
-                        console.error(err);
-                        showError(
-                            'Could not open the print dialog. Use "Download PDF" and open it instead.',
-                        );
-                    } finally {
-                        setTimeout(() => {
-                            URL.revokeObjectURL(url);
-                            iframe.remove();
-                        }, 60000);
-                    }
-                }, 500);
-            };
-            iframe.onerror = () => {
-                URL.revokeObjectURL(url);
-                iframe.remove();
-                showError(
-                    'Could not load the PDF for printing. Use "Download PDF" instead.',
-                );
-            };
-            document.body.appendChild(iframe);
-            iframe.src = url;
+            if (printWin) {
+                printWin.location.href = url;
+            } else {
+                window.open(url, "_blank");
+            }
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         } catch (err) {
+            if (printWin) printWin.close();
             console.error(err);
             showError("Failed to generate the PDF. Please try again.");
         } finally {
             setPdfBusy(false);
         }
-    };
-
-    const renderSlot = (s, showTeacher = true, compact = false) => (
-        <div key={s.id} className={`slot-entry ${compact ? "compact" : ""}`}>
-            <span
-                className="subject"
-                style={{ borderColor: deptColor(s.class?.dept_code) }}
-            >
-                {s.subject?.name}{" "}
-                <span className="code">({s.subject?.code})</span>
-            </span>
-            <span className="class-tag">
-                {s.class?.dept_code ? (
-                    <em
-                        className="dept-dot"
-                        style={{ background: deptColor(s.class?.dept_code) }}
-                    />
-                ) : null}
-                {s.class?.dept_code} - {s.class?.name} - {s.class?.year}
-            </span>
-            {showTeacher && s.employee && (
-                <span className="teacher">{s.employee.name}</span>
-            )}
-            {s.status && s.status !== "approved" && (
-                <Badge
-                    pill
-                    bg={STATUS[s.status]?.bg || "secondary"}
-                    className="status-badge"
-                >
-                    {STATUS[s.status]?.label || s.status}
-                </Badge>
-            )}
-        </div>
-    );
-
-    const renderGroup = (group, cellClick) => {
-        if (!group.combined) {
-            const s = group.slots[0];
-            const editable = canEditSlot(s);
-            return (
-                <div
-                    key={s.id}
-                    className="slot-group"
-                    onClick={cellClick}
-                    title={editable ? "Click to edit" : undefined}
-                >
-                    {renderSlot(s)}
-                </div>
-            );
-        }
-        const groupId = group.slots[0].combined_group_id || group.slots[0].id;
-        const primary =
-            group.slots.find((x) => x.id === groupId) || group.slots[0];
-        const hasMixedSubjects = group.slots.some(
-            (x) => x.subject_id !== primary.subject_id,
-        );
-        const editable = canEditSlot(primary);
-
-        return (
-            <div
-                key={primary.id}
-                className={`slot-group combined-group ${editable ? "clickable" : ""}`}
-                onClick={cellClick}
-                title={editable ? "Click to edit combined class" : undefined}
-            >
-                <div className="combined-header">
-                    <Badge bg="dark" className="combined-badge">
-                        <i className="bi bi-link-45deg me-1"></i>Combined
-                    </Badge>
-                    {hasMixedSubjects && (
-                        <span className="mixed-subject-note">
-                            <i className="bi bi-patch-exclamation me-1"></i>
-                            Multiple subjects
-                        </span>
-                    )}
-                </div>
-                <div className="combined-slots">
-                    {group.slots.map((x) => renderSlot(x, false, true))}
-                </div>
-                {primary.employee && (
-                    <span className="teacher combined-teacher">
-                        <i className="bi bi-person me-1"></i>
-                        {primary.employee.name}
-                    </span>
-                )}
-                {primary.status && primary.status !== "approved" && (
-                    <Badge
-                        pill
-                        bg={STATUS[primary.status]?.bg || "secondary"}
-                        className="status-badge mt-1"
-                    >
-                        {STATUS[primary.status]?.label || primary.status}
-                    </Badge>
-                )}
-            </div>
-        );
     };
 
     const emp = employees?.find((e) => e.id == filters.employee_id);
@@ -650,8 +530,8 @@ export default function Index({
             <FlashAlert message={flash?.success} />
             <FlashAlert message={flash?.error} variant="danger" />
 
-            <Card className="border-0 shadow-sm">
-                <Card.Body>
+            <ShadcnCard>
+                <CardContent className="pt-4">
                     <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 no-print gap-2">
                         <div>
                             <div className="d-flex align-items-center gap-2 mb-1">
@@ -662,13 +542,13 @@ export default function Index({
                                           ? "Class Timetable"
                                           : "Master Timetable"}
                                 </h5>
-                                <Badge bg="primary" className="fw-normal">
+                                <ShadcnBadge variant="default">
                                     {activeSemester} Semester
-                                </Badge>
-                                <Badge bg="light" text="dark" className="border fw-normal">
+                                </ShadcnBadge>
+                                <ShadcnBadge variant="secondary">
                                     {totalHours} slot{totalHours === 1 ? "" : "s"}
                                     {combinedCount > 0 ? ` (${combinedCount} combined)` : ""}
-                                </Badge>
+                                </ShadcnBadge>
                             </div>
                             <span className="text-muted small">
                                 {emp ? (
@@ -800,249 +680,68 @@ export default function Index({
                         )}
                     </Row>
 
-                    <div className="timetable-desktop">
-                        <div className="table-responsive print-area">
-                            <style>{`
-                            .timetable-grid td, .timetable-grid th { vertical-align: middle; }
-                            .timetable-grid .day-header { background: #f8fafc; font-weight: 700; min-width: 60px; color: #334155; }
-                            .timetable-grid .period-header { background: #eef2ff; font-weight: 700; font-size: 0.8125rem; text-align: center; min-width: 150px; color: #3730a3; }
-                            .timetable-grid .slot-cell { min-width: 150px; min-height: 88px; padding: 6px !important; height: auto; }
-                            .timetable-grid .slot-cell.can-manage { cursor: pointer; transition: background 0.15s; }
-                            .timetable-grid .slot-cell.can-manage:hover { background: #f0f7ff; }
-                            .slot-group { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
-                            .slot-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.25; }
-                            .slot-entry.compact { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 4px; }
-                            .slot-entry.compact .subject { border-left: none; padding-left: 0; }
-                            .slot-entry .subject { font-weight: 600; font-size: 0.75rem; color: #0f172a; border-left: 3px solid #4f46e5; padding-left: 5px; text-align: left; }
-                            .slot-entry .subject .code { color: #64748b; font-weight: 500; }
-                            .slot-entry .class-tag { font-size: 0.6875rem; color: #475569; font-weight: 500; display: flex; align-items: center; gap: 4px; text-align: left; }
-                            .slot-entry .dept-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-                            .slot-entry .teacher, .combined-teacher { font-size: 0.7rem; color: #64748b; text-align: left; }
-                            .combined-group { background: linear-gradient(135deg, #f5f3ff 0%, #eef2ff 100%); border: 1px solid #c7d2fe; border-radius: 6px; padding: 5px 7px; width: 100%; }
-                            .combined-group.clickable:hover { border-color: #4f46e5; }
-                            .combined-header { display: flex; align-items: center; gap: 6px; width: 100%; margin-bottom: 2px; }
-                            .combined-badge { font-size: 0.6rem; padding: 1px 6px; letter-spacing: 0.4px; text-transform: uppercase; }
-                            .mixed-subject-note { font-size: 0.62rem; color: #7c3aed; font-weight: 500; }
-                            .combined-slots { display: flex; flex-direction: column; gap: 4px; width: 100%; }
-                            .add-placeholder { font-size: 0.75rem; color: #a5b4fc; font-weight: 500; }
-                            .slot-cell .add-placeholder { display: block; text-align: center; margin-top: 26px; }
-                            .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.72rem; color: #64748b; margin-top: 12px; }
-                            .legend .legend-item { display: flex; align-items: center; gap: 5px; }
-                            .slot-entry .status-badge, .combined-group .status-badge { font-size: 0.6rem; padding: 1px 6px; font-weight: 600; letter-spacing: 0.3px; }
-                        `}</style>
-                            <Table bordered className="timetable-grid mb-0">
-                                <thead>
-                                    <tr>
-                                        <th className="day-header text-center">
-                                            Day
-                                        </th>
-                                        {PERIODS.map((p) => (
-                                            <Fragment key={`h-${p}`}>
-                                                <th
-                                                    className="period-header text-center"
-                                                >
-                                                    <div>Period {p}</div>
-                                                    {periodTimingsMap[p] && (
-                                                        <div className="fw-normal text-muted" style={{ fontSize: "0.7rem" }}>
-                                                            {periodTimingsMap[p]}
-                                                        </div>
-                                                    )}
-                                                </th>
-                                                {breaksAfterPeriod[p] && (
-                                                    <th
-                                                        className="text-center bg-warning-subtle text-warning-emphasis"
-                                                        style={{ width: "54px", minWidth: "54px", fontSize: "0.7rem" }}
-                                                    >
-                                                        <div>Break</div>
-                                                        <div className="fw-normal" style={{ fontSize: "0.62rem" }}>
-                                                            {breaksAfterPeriod[p]}
-                                                        </div>
-                                                    </th>
-                                                )}
-                                            </Fragment>
-                                        ))}
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {dayNames.map((d, i) => {
-                                        const dow = i + 1;
-                                        return (
-                                            <tr key={dow}>
-                                                <td className="day-header text-center">
-                                                    {d}
-                                                </td>
-                                                {PERIODS.map((pno) => {
-                                                    const groups =
-                                                        getCellGroups(dow, pno);
-                                                    const canInteract =
-                                                        canManage || isStaff;
-                                                    const handleClick =
-                                                        canInteract
-                                                            ? () =>
-                                                                  cellClick(
-                                                                      groups,
-                                                                      dow,
-                                                                      pno,
-                                                                  )
-                                                            : undefined;
-                                                    return (
-                                                        <Fragment key={`c-${dow}-${pno}`}>
-                                                            <td
-                                                                className={`slot-cell text-center p-1 ${canInteract ? "can-manage" : ""}`}
-                                                            >
-                                                                {groups.length >
-                                                                0 ? (
-                                                                    groups.map(
-                                                                        (g) =>
-                                                                            renderGroup(
-                                                                                g,
-                                                                                handleClick,
-                                                                            ),
-                                                                    )
-                                                                ) : canInteract ? (
-                                                                    <span
-                                                                        className="add-placeholder"
-                                                                        onClick={() =>
-                                                                            openCreate(
-                                                                                dow,
-                                                                                pno,
-                                                                            )
-                                                                        }
-                                                                    >
-                                                                        + Add
-                                                                    </span>
-                                                                ) : null}
-                                                            </td>
-                                                            {breaksAfterPeriod[pno] && i === 0 && (
-                                                                <td
-                                                                    rowSpan={dayNames.length}
-                                                                    className="text-center align-middle bg-warning-subtle text-warning-emphasis fw-semibold"
-                                                                    style={{
-                                                                        writingMode: "vertical-rl",
-                                                                        transform: "rotate(180deg)",
-                                                                        letterSpacing: "2px",
-                                                                        fontSize: "0.75rem",
-                                                                    }}
-                                                                >
-                                                                    BREAK ({breaksAfterPeriod[pno]})
-                                                                </td>
-                                                            )}
-                                                        </Fragment>
-                                                    );
-                                                })}
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </Table>
-                        </div>
-                    </div>
+                    <TimetableGrid
+                        periods={PERIODS}
+                        periodTimingsMap={periodTimingsMap}
+                        breaksAfterPeriod={breaksAfterPeriod}
+                        getCellGroups={getCellGroups}
+                        canInteract={canManage || isStaff}
+                        canEditSlot={canEditSlot}
+                        onCellClick={cellClick}
+                        onAddClick={openCreate}
+                        deptColor={deptColor}
+                        activeDayFilter={filters.day_of_week}
+                        hasSlots={filtered.length > 0}
+                    />
 
-                    <div className="timetable-mobile no-print">
-                        {dayNames.map((d, i) => {
-                            const dow = i + 1;
-                            return (
-                                <div key={dow} className="timetable-day-card">
-                                    <div className="timetable-day-title">
-                                        <i className="bi bi-calendar-week me-2"></i>
-                                        Day {d}
-                                    </div>
-                                    {PERIODS.map((pno) => {
-                                        const groups = getCellGroups(dow, pno);
-                                        const canInteract =
-                                            canManage || isStaff;
-                                        const handleClick = canInteract
-                                            ? () => cellClick(groups, dow, pno)
-                                            : undefined;
-                                        return (
-                                            <div
-                                                key={pno}
-                                                className="timetable-period-row"
-                                            >
-                                                <div className="timetable-period-num">
-                                                    P{pno}
-                                                </div>
-                                                <div className="timetable-period-body">
-                                                    {groups.length > 0 ? (
-                                                        groups.map((g) =>
-                                                            renderGroup(
-                                                                g,
-                                                                handleClick,
-                                                            ),
-                                                        )
-                                                    ) : canInteract ? (
-                                                        <span
-                                                            className="add-placeholder"
-                                                            onClick={() =>
-                                                                openCreate(
-                                                                    dow,
-                                                                    pno,
-                                                                )
-                                                            }
-                                                        >
-                                                            + Add
-                                                        </span>
-                                                    ) : (
-                                                        <span className="timetable-empty">
-                                                            No class
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            );
-                        })}
-                    </div>
-
-                    <div className="legend no-print">
-                        <span className="legend-item">
-                            <Badge bg="dark">
-                                <i className="bi bi-link-45deg"></i>
-                            </Badge>{" "}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500 mt-4 pt-3 border-t border-slate-100 no-print">
+                        <span className="inline-flex items-center gap-1.5">
+                            <ShadcnBadge className="!text-[10px] !px-1.5 !py-0 bg-slate-800 text-white border-slate-800 uppercase">
+                                <Link2 className="w-2.5 h-2.5" />
+                                Combined
+                            </ShadcnBadge>
                             Combined class (same teacher, multiple classes)
                         </span>
-                        <span className="legend-item">
+                        <span className="inline-flex items-center gap-1.5">
                             <span
-                                className="dept-dot"
+                                className="inline-block w-2 h-2 rounded-full"
                                 style={{ background: "#4f46e5" }}
-                            />{" "}
+                            />
                             Class colour indicates department
                         </span>
                         {isStaff && (
-                            <span className="legend-item">
-                                <Badge bg="warning" pill>
+                            <span className="inline-flex items-center gap-1.5">
+                                <ShadcnBadge variant="warning" className="!text-[10px] !px-1.5 !py-0">
                                     Pending HOD
-                                </Badge>{" "}
+                                </ShadcnBadge>
                                 Awaiting HOD approval
                             </span>
                         )}
                         {isHod && (
-                            <span className="legend-item">
-                                <Badge bg="warning" pill>
+                            <span className="inline-flex items-center gap-1.5">
+                                <ShadcnBadge variant="warning" className="!text-[10px] !px-1.5 !py-0">
                                     Pending HOD
-                                </Badge>{" "}
+                                </ShadcnBadge>
                                 Click to forward to Principal
                             </span>
                         )}
                         {isPrincipalAdmin && (
-                            <span className="legend-item">
-                                <Badge bg="info" pill>
+                            <span className="inline-flex items-center gap-1.5">
+                                <ShadcnBadge variant="default" className="!text-[10px] !px-1.5 !py-0">
                                     Pending Principal
-                                </Badge>{" "}
+                                </ShadcnBadge>
                                 Click to approve or reject
                             </span>
                         )}
                         {(canManage || isStaff) && (
-                            <span className="legend-item">
-                                <i className="bi bi-plus-circle text-muted me-1"></i>
+                            <span className="inline-flex items-center gap-1.5">
+                                <PlusCircle className="w-3.5 h-3.5 text-slate-400" />
                                 Click a cell to add or edit
                             </span>
                         )}
                     </div>
-                </Card.Body>
-            </Card>
+                </CardContent>
+            </ShadcnCard>
 
             <Modal show={show} onHide={() => setShow(false)} size="lg">
                 <Modal.Header closeButton>
