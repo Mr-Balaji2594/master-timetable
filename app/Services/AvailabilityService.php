@@ -35,14 +35,56 @@ class AvailabilityService
      */
     public function checkAvailability(array $resourceUnitIds, string $date, string $startTime, string $endTime): array
     {
+        if (empty($resourceUnitIds)) {
+            return [
+                'available' => [],
+                'unavailable' => [],
+                'total_requested' => 0,
+                'available_count' => 0,
+            ];
+        }
+
         $startDt = Carbon::parse($date . ' ' . $startTime);
         $endDt = Carbon::parse($date . ' ' . $endTime);
+
+        $units = ResourceUnit::whereIn('id', $resourceUnitIds)
+            ->get(['id', 'unit_number', 'status'])
+            ->keyBy('id');
+
+        $dayOfWeek = $this->dateTimeToTimetableDay($startDt);
+        $periodNo = $this->dateTimeToPeriodNo($startDt, $endDt);
+
+        $timetableOccupied = [];
+        if ($dayOfWeek !== null && $periodNo !== null) {
+            $unitNumbers = $units->pluck('unit_number')->filter()->unique()->values()->all();
+            if (!empty($unitNumbers)) {
+                $timetableOccupied = TimetableSlot::whereIn('room_no', $unitNumbers)
+                    ->where('day_of_week', $dayOfWeek)
+                    ->where('period_no', $periodNo)
+                    ->where('status', 'approved')
+                    ->pluck('room_no')
+                    ->flip()
+                    ->all();
+            }
+        }
+
+        $bookedUnitIds = BookingRequestItem::whereIn('resource_unit_id', $resourceUnitIds)
+            ->where('status', 'allocated')
+            ->where('booking_start', '<', $endDt)
+            ->where('booking_end', '>', $startDt)
+            ->pluck('resource_unit_id')
+            ->flip()
+            ->all();
 
         $available = [];
         $unavailable = [];
 
         foreach ($resourceUnitIds as $unitId) {
-            $isAvailable = $this->isUnitAvailableForSlot($unitId, $startDt, $endDt);
+            $unit = $units->get($unitId);
+            $isAvailable = $unit
+                && $unit->status === 'available'
+                && !isset($timetableOccupied[$unit->unit_number])
+                && !isset($bookedUnitIds[$unitId]);
 
             if ($isAvailable) {
                 $available[] = $unitId;

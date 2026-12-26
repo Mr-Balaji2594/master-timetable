@@ -32,46 +32,55 @@ class ForgotPasswordController extends Controller
         ]);
 
         $email = strtolower(trim($data['email']));
-        $employee = Employee::whereRaw('LOWER(email) = ?', [$email])
-            ->where('is_active', true)
-            ->first();
+        $employee = Employee::whereRaw('LOWER(email) = ?', [$email])->first();
 
-        if ($employee && $employee->email) {
-            $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        if (! $employee || ! $employee->is_active) {
+            // Return the exact same neutral message to prevent account enumeration.
+            audit_log('password_reset_request_skipped', 'Password reset requested for unknown or inactive email');
 
-            DB::table('password_reset_tokens')->updateOrInsert(
-                ['email' => $employee->email],
-                [
-                    'token' => Hash::make($otp),
-                    'created_at' => now(),
-                ]
+            return back()->with(
+                'success',
+                'If that email address is registered to an active account, a 6-digit OTP has been sent.'
             );
+        }
 
-            Cache::forget($this->attemptCacheKey($email));
+        $otp = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
 
-            $institution = (string) setting('institution_name', config('app.name', 'Master Timetable'));
+        DB::table('password_reset_tokens')->updateOrInsert(
+            ['email' => $employee->email],
+            [
+                'token' => Hash::make($otp),
+                'created_at' => now(),
+            ]
+        );
 
-            try {
-                Mail::to($employee->email)->send(new ResetPasswordMail(
-                    employeeName: $employee->name,
-                    otp: $otp,
-                    institutionName: $institution,
-                    expireMinutes: self::EXPIRE_MINUTES,
-                ));
+        Cache::forget($this->attemptCacheKey($email));
 
-                audit_log('password_reset_otp_sent', "Password reset OTP sent for employee {$employee->emp_id}");
-            } catch (\Throwable $e) {
-                Log::error('Password reset OTP email failed: ' . $e->getMessage());
+        $institution = (string) setting('institution_name', config('app.name', 'Master Timetable'));
 
-                return back()->withErrors([
-                    'email' => 'Unable to send OTP email right now. Please contact the administrator or check SMTP settings.',
-                ]);
-            }
+        $mailable = new ResetPasswordMail(
+            employeeName: $employee->name,
+            otp: $otp,
+            institutionName: $institution,
+            expireMinutes: self::EXPIRE_MINUTES,
+        );
+
+        try {
+            app(\App\Services\SettingsService::class)->applyToConfig();
+            Mail::to($employee->email)->send($mailable);
+
+            audit_log('password_reset_otp_sent', "Password reset OTP sent for employee {$employee->emp_id}");
+        } catch (\Throwable $e) {
+            Log::error('Password reset OTP email failed: ' . $e->getMessage());
+
+            return back()->withErrors([
+                'email' => 'Unable to send OTP email right now. Please contact the administrator or check SMTP settings.',
+            ]);
         }
 
         return back()->with(
             'success',
-            'If an active account with that email exists, a 6-digit OTP has been sent to your email.'
+            'If that email address is registered to an active account, a 6-digit OTP has been sent.'
         );
     }
 
@@ -103,15 +112,7 @@ class ForgotPasswordController extends Controller
         }
 
         if (! Hash::check($data['otp'], $record->token)) {
-            $attempts = (int) Cache::increment($attemptKey);
-            if ($attempts === 1) {
-                Cache::put($attemptKey, 1, now()->addMinutes(self::EXPIRE_MINUTES));
-            }
-
-            if ($attempts >= self::MAX_OTP_ATTEMPTS) {
-                DB::table('password_reset_tokens')->whereRaw('LOWER(email) = ?', [$email])->delete();
-                Cache::forget($attemptKey);
-
+            if ($this->recordFailedAttemptAndExhausted($email, $attemptKey)) {
                 return back()->withErrors(['otp' => 'Too many invalid OTP attempts. Please request a new OTP.']);
             }
 
@@ -156,6 +157,7 @@ class ForgotPasswordController extends Controller
         ]);
 
         $email = strtolower(trim($data['email']));
+        $attemptKey = $this->attemptCacheKey($email);
         $record = DB::table('password_reset_tokens')
             ->whereRaw('LOWER(email) = ?', [$email])
             ->first();
@@ -167,11 +169,16 @@ class ForgotPasswordController extends Controller
         $createdAt = Carbon::parse($record->created_at);
         if ($createdAt->addMinutes(self::EXPIRE_MINUTES)->isPast()) {
             DB::table('password_reset_tokens')->whereRaw('LOWER(email) = ?', [$email])->delete();
+            Cache::forget($attemptKey);
 
             return back()->withErrors(['email' => 'This password reset token has expired. Please request a new one.']);
         }
 
         if (! Hash::check($data['token'], $record->token)) {
+            if ($this->recordFailedAttemptAndExhausted($email, $attemptKey)) {
+                return back()->withErrors(['email' => 'Too many invalid reset attempts. Please request a new reset code.']);
+            }
+
             return back()->withErrors(['email' => 'Invalid password reset token.']);
         }
 
@@ -190,9 +197,25 @@ class ForgotPasswordController extends Controller
         ])->save();
 
         DB::table('password_reset_tokens')->whereRaw('LOWER(email) = ?', [$email])->delete();
+        Cache::forget($attemptKey);
         audit_log('password_reset_completed', "Password reset completed for employee {$employee->emp_id}");
 
         return redirect()->route('login')->with('success', 'Your password has been reset. You can now sign in.');
+    }
+
+    private function recordFailedAttemptAndExhausted(string $email, string $attemptKey): bool
+    {
+        $attempts = ((int) Cache::get($attemptKey, 0)) + 1;
+        Cache::put($attemptKey, $attempts, now()->addMinutes(self::EXPIRE_MINUTES));
+
+        if ($attempts >= self::MAX_OTP_ATTEMPTS) {
+            DB::table('password_reset_tokens')->whereRaw('LOWER(email) = ?', [$email])->delete();
+            Cache::forget($attemptKey);
+
+            return true;
+        }
+
+        return false;
     }
 
     private function attemptCacheKey(string $email): string

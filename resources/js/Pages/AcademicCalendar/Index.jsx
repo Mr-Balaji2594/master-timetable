@@ -1,11 +1,13 @@
-import { Head, router } from "@inertiajs/react";
-import { Button, Col, Form, InputGroup, Modal, Row } from "react-bootstrap";
+import { Head, router, usePage } from "@inertiajs/react";
+import { Badge, Button, Col, Form, InputGroup, Modal, Row, Spinner } from "react-bootstrap";
 import { useEffect, useMemo, useRef, useState } from "react";
 import FullCalendar from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import listPlugin from "@fullcalendar/list";
 import interactionPlugin from "@fullcalendar/interaction";
+import FlashAlert from "../../Components/FlashAlert";
 import Select2 from "../../Components/Select2";
+import { showConfirmCustom } from "../../Helpers/sweetAlert";
 import { ShadcnBadge } from "../../Components/ui/badge";
 import { ShadcnButton } from "../../Components/ui/button";
 import { ShadcnCard, CardContent } from "../../Components/ui/card";
@@ -46,11 +48,91 @@ const formatDisplayDate = (dateStr) => {
     return `${String(d).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y} (${WEEKDAYS[dt.getDay()]})`;
 };
 
-export default function Index({ years, academicYear, session, calendar }) {
+export default function Index({ years, academicYear, session, calendar, canEdit = false }) {
+    const { flash } = usePage().props;
     const calRef = useRef(null);
     const [typeFilter, setTypeFilter] = useState("all");
     const [search, setSearch] = useState("");
     const [selectedDay, setSelectedDay] = useState(null);
+    const [showEditModal, setShowEditModal] = useState(false);
+    const [showBulkModal, setShowBulkModal] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [editForm, setEditForm] = useState({
+        calendar_date: "",
+        academic_year: academicYear || "2026-27",
+        session: session || "June-November",
+        is_working_day: true,
+        day_order: "I",
+        remarks: "",
+    });
+    const [bulkForm, setBulkForm] = useState({
+        from_date: "",
+        to_date: "",
+        academic_year: academicYear || "2026-27",
+        session: session || "June-November",
+        is_working_day: false,
+        weekdays: [],
+        auto_day_order: false,
+        start_day_order: 1,
+        remarks: "",
+    });
+
+    const openEditDay = (day = null) => {
+        setEditForm({
+            calendar_date: day?.calendar_date || new Date().toISOString().slice(0, 10),
+            academic_year: day?.academic_year || academicYear || "2026-27",
+            session: day?.session || session || "June-November",
+            is_working_day: day ? Boolean(day.is_working_day) : true,
+            day_order: day?.day_order || "I",
+            remarks: day?.remarks && day.remarks !== "No calendar entry for this date" ? day.remarks : "",
+        });
+        setSelectedDay(null);
+        setShowEditModal(true);
+    };
+
+    const submitEditDay = (e) => {
+        e.preventDefault();
+        setSaving(true);
+        router.post("/academic-calendar", editForm, {
+            preserveScroll: true,
+            onFinish: () => setSaving(false),
+            onSuccess: () => setShowEditModal(false),
+        });
+    };
+
+    const submitBulk = (e) => {
+        e.preventDefault();
+        setSaving(true);
+        router.post("/academic-calendar/bulk", bulkForm, {
+            preserveScroll: true,
+            onFinish: () => setSaving(false),
+            onSuccess: () => setShowBulkModal(false),
+        });
+    };
+
+    const toggleWeekday = (wd) => {
+        setBulkForm((f) => ({
+            ...f,
+            weekdays: f.weekdays.includes(wd)
+                ? f.weekdays.filter((w) => w !== wd)
+                : [...f.weekdays, wd],
+        }));
+    };
+
+    const handleDeleteDay = async (day) => {
+        if (!day?.calendar_date) return;
+        const res = await showConfirmCustom({
+            title: `Remove ${day.calendar_date}?`,
+            text: "This calendar entry will be deleted.",
+            confirmText: "Delete",
+            confirmColor: "#dc3545",
+        });
+        if (!res.isConfirmed) return;
+        router.delete(`/academic-calendar/${day.calendar_date}`, {
+            preserveScroll: true,
+            onSuccess: () => setSelectedDay(null),
+        });
+    };
 
     const calendarByDate = useMemo(() => {
         const map = {};
@@ -182,6 +264,7 @@ export default function Index({ years, academicYear, session, calendar }) {
         let working = 0,
             nonWorking = 0,
             holidays = 0;
+        const total = (calendar || []).length;
         (calendar || []).forEach((d) => {
             if (d.is_working_day) working++;
             else {
@@ -189,7 +272,7 @@ export default function Index({ years, academicYear, session, calendar }) {
                 if (d.remarks && !/sunday/i.test(d.remarks || "")) holidays++;
             }
         });
-        return { working, nonWorking, holidays };
+        return { total, working, nonWorking, holidays };
     }, [calendar]);
 
     const yearOptions = useMemo(
@@ -214,33 +297,77 @@ export default function Index({ years, academicYear, session, calendar }) {
         setTypeFilter((prev) => (prev === type ? "all" : type));
     };
 
+    const hasActiveFilters = typeFilter !== "all" || search.trim() !== "";
+    const clearAllFilters = () => {
+        setTypeFilter("all");
+        setSearch("");
+    };
+    const jumpToToday = () => {
+        const api = calRef.current?.getApi();
+        if (api) api.today();
+    };
+
     return (
         <AuthenticatedLayout>
             <Head title="Academic Calendar - Master Timetable" />
+
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <ShadcnCard id="print-area">
                 <CardContent className="pt-4">
                     <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
                         <div>
-                            <h5 className="mb-1">
-                                <i className="bi bi-calendar2-week me-2"></i>
+                            <h4 className="mb-1 fw-bold">
+                                <i className="bi bi-calendar2-week me-2 text-primary"></i>
                                 Academic Calendar
-                            </h5>
-                            <span className="text-muted small">
+                            </h4>
+                            <p className="text-muted small mb-0">
                                 {academicYear
-                                    ? `${academicYear} — ${session}`
-                                    : "No calendar data available"}
-                            </span>
+                                    ? `Working days, day orders, and scheduled holidays for ${academicYear} — ${session}.`
+                                    : "Browse working days, day orders, and scheduled holidays."}
+                            </p>
                         </div>
-                        <div className="d-flex align-items-center gap-2 no-print">
-                            {typeFilter !== "all" && (
+                        <div className="d-flex flex-wrap align-items-center gap-2 no-print">
+                            {canEdit && (
+                                <>
+                                    <Button size="sm" variant="primary" onClick={() => openEditDay(null)}>
+                                        <i className="bi bi-plus-lg me-1"></i>
+                                        Add / Edit Date
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="outline-primary"
+                                        onClick={() => {
+                                            setBulkForm((f) => ({
+                                                ...f,
+                                                academic_year: academicYear || "2026-27",
+                                                session: session || "June-November",
+                                            }));
+                                            setShowBulkModal(true);
+                                        }}
+                                    >
+                                        <i className="bi bi-calendar-range me-1"></i>
+                                        Bulk Update
+                                    </Button>
+                                </>
+                            )}
+                            <ShadcnButton
+                                size="sm"
+                                variant="outline"
+                                onClick={jumpToToday}
+                            >
+                                <i className="bi bi-calendar-check me-1"></i>
+                                Today
+                            </ShadcnButton>
+                            {hasActiveFilters && (
                                 <ShadcnButton
                                     size="sm"
                                     variant="outline"
-                                    onClick={() => setTypeFilter("all")}
+                                    onClick={clearAllFilters}
                                 >
                                     <i className="bi bi-x-circle me-1"></i>
-                                    Clear Filter
+                                    Clear Filters
                                 </ShadcnButton>
                             )}
                             <ShadcnButton
@@ -305,7 +432,29 @@ export default function Index({ years, academicYear, session, calendar }) {
                     </Row>
 
                     <Row className="mb-3 g-3">
-                        <Col md={4}>
+                        <Col xs={6} md={3}>
+                            <ShadcnCard
+                                className={`ac-summary-card ${typeFilter === "all" ? "ac-card-active" : ""}`}
+                                onClick={() => setTypeFilter("all")}
+                                role="button"
+                                title="Show all calendar entries"
+                            >
+                                <CardContent className="d-flex align-items-center gap-3 py-3 pt-3">
+                                    <div className="ac-summary-icon ac-total">
+                                        <i className="bi bi-calendar3"></i>
+                                    </div>
+                                    <div>
+                                        <div className="text-muted small">
+                                            Total Entries
+                                        </div>
+                                        <div className="ac-summary-value">
+                                            {summary.total}
+                                        </div>
+                                    </div>
+                                </CardContent>
+                            </ShadcnCard>
+                        </Col>
+                        <Col xs={6} md={3}>
                             <ShadcnCard
                                 className={`ac-summary-card ${typeFilter === "working" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("working")}
@@ -327,7 +476,7 @@ export default function Index({ years, academicYear, session, calendar }) {
                                 </CardContent>
                             </ShadcnCard>
                         </Col>
-                        <Col xs={6} md={4}>
+                        <Col xs={6} md={3}>
                             <ShadcnCard
                                 className={`ac-summary-card ${typeFilter === "nonworking" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("nonworking")}
@@ -349,7 +498,7 @@ export default function Index({ years, academicYear, session, calendar }) {
                                 </CardContent>
                             </ShadcnCard>
                         </Col>
-                        <Col xs={6} md={4}>
+                        <Col xs={6} md={3}>
                             <ShadcnCard
                                 className={`ac-summary-card ${typeFilter === "holiday" ? "ac-card-active" : ""}`}
                                 onClick={() => toggleTypeFilter("holiday")}
@@ -372,6 +521,40 @@ export default function Index({ years, academicYear, session, calendar }) {
                             </ShadcnCard>
                         </Col>
                     </Row>
+
+                    <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 no-print">
+                        <div className="d-flex flex-wrap align-items-center gap-1">
+                            {[
+                                { key: "all", label: "All", count: summary.total },
+                                { key: "working", label: "Working", count: summary.working },
+                                { key: "nonworking", label: "Non-Working", count: summary.nonWorking },
+                                { key: "holiday", label: "Holidays / Events", count: summary.holidays },
+                            ].map((pill) => (
+                                <Button
+                                    key={pill.key}
+                                    size="sm"
+                                    variant={typeFilter === pill.key ? "primary" : "outline-secondary"}
+                                    className="rounded-pill"
+                                    onClick={() => setTypeFilter(pill.key)}
+                                >
+                                    {pill.label}{" "}
+                                    <Badge
+                                        bg={typeFilter === pill.key ? "light" : "secondary"}
+                                        text={typeFilter === pill.key ? "dark" : undefined}
+                                        pill
+                                        className="ms-1"
+                                    >
+                                        {pill.count}
+                                    </Badge>
+                                </Button>
+                            ))}
+                        </div>
+                        <div className="d-flex align-items-center gap-2 small text-muted">
+                            <Badge bg="light" text="dark" className="border">
+                                {events.length} visible {events.length === 1 ? "event" : "events"}
+                            </Badge>
+                        </div>
+                    </div>
 
                     <div
                         className="d-flex flex-wrap gap-3 align-items-center mb-3"
@@ -496,20 +679,55 @@ export default function Index({ years, academicYear, session, calendar }) {
                                 <span className="text-muted small">
                                     Day Order:
                                 </span>{" "}
-                                <span className="fw-semibold">
-                                    {selectedDay.day_order || "-"}
-                                </span>
+                                {selectedDay.day_order ? (
+                                    <Badge bg="primary" pill>
+                                        Day {selectedDay.day_order}
+                                    </Badge>
+                                ) : (
+                                    <span className="fw-semibold text-muted">-</span>
+                                )}
                             </div>
                             <div>
                                 <span className="text-muted small">
                                     Remarks:
                                 </span>{" "}
-                                <span>{selectedDay.remarks || "None"}</span>
+                                {selectedDay.remarks ? (
+                                    <Badge
+                                        bg={/^(sunday|saturday)$/i.test(selectedDay.remarks) ? "secondary" : "warning"}
+                                        text={/^(sunday|saturday)$/i.test(selectedDay.remarks) ? undefined : "dark"}
+                                    >
+                                        {selectedDay.remarks}
+                                    </Badge>
+                                ) : (
+                                    <span className="text-muted">None</span>
+                                )}
                             </div>
                         </div>
                     )}
                 </Modal.Body>
-                <Modal.Footer>
+                <Modal.Footer className="d-flex justify-content-between">
+                    <div className="d-flex gap-2">
+                        {canEdit && selectedDay && (
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="outline-primary"
+                                    onClick={() => openEditDay(selectedDay)}
+                                >
+                                    <i className="bi bi-pencil me-1"></i>Edit
+                                </Button>
+                                {calendarByDate[selectedDay.calendar_date] && (
+                                    <Button
+                                        size="sm"
+                                        variant="outline-danger"
+                                        onClick={() => handleDeleteDay(selectedDay)}
+                                    >
+                                        <i className="bi bi-trash me-1"></i>Delete
+                                    </Button>
+                                )}
+                            </>
+                        )}
+                    </div>
                     <Button
                         size="sm"
                         variant="secondary"
@@ -518,6 +736,214 @@ export default function Index({ years, academicYear, session, calendar }) {
                         Close
                     </Button>
                 </Modal.Footer>
+            </Modal>
+
+            <Modal show={showEditModal} onHide={() => setShowEditModal(false)} centered>
+                <Modal.Header closeButton>
+                    <Modal.Title className="fs-6">
+                        <i className="bi bi-calendar-plus text-primary me-2"></i>
+                        Add / Edit Calendar Date
+                    </Modal.Title>
+                </Modal.Header>
+                <Form onSubmit={submitEditDay}>
+                    <Modal.Body>
+                        <Row className="g-2 mb-3">
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Date *</Form.Label>
+                                <Form.Control
+                                    type="date"
+                                    required
+                                    value={editForm.calendar_date}
+                                    onChange={(e) => setEditForm((f) => ({ ...f, calendar_date: e.target.value }))}
+                                />
+                            </Col>
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Academic Year *</Form.Label>
+                                <Form.Control
+                                    type="text"
+                                    required
+                                    placeholder="2026-27"
+                                    value={editForm.academic_year}
+                                    onChange={(e) => setEditForm((f) => ({ ...f, academic_year: e.target.value }))}
+                                />
+                            </Col>
+                        </Row>
+                        <Row className="g-2 mb-3">
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Session *</Form.Label>
+                                <Form.Select
+                                    value={editForm.session}
+                                    onChange={(e) => setEditForm((f) => ({ ...f, session: e.target.value }))}
+                                >
+                                    <option value="June-November">June-November</option>
+                                    <option value="December-April">December-April</option>
+                                </Form.Select>
+                            </Col>
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Day Order</Form.Label>
+                                <Form.Select
+                                    disabled={!editForm.is_working_day}
+                                    value={editForm.day_order}
+                                    onChange={(e) => setEditForm((f) => ({ ...f, day_order: e.target.value }))}
+                                >
+                                    <option value="">None</option>
+                                    {["I", "II", "III", "IV", "V", "VI"].map((r) => (
+                                        <option key={r} value={r}>Day {r}</option>
+                                    ))}
+                                </Form.Select>
+                            </Col>
+                        </Row>
+                        <Form.Check
+                            type="switch"
+                            id="ac-edit-working"
+                            className="mb-3 fw-medium"
+                            label={editForm.is_working_day ? "Working Day" : "Holiday / Non-Working Day"}
+                            checked={Boolean(editForm.is_working_day)}
+                            onChange={(e) => setEditForm((f) => ({ ...f, is_working_day: e.target.checked }))}
+                        />
+                        <Form.Group>
+                            <Form.Label className="small fw-semibold">Remarks / Holiday Name</Form.Label>
+                            <Form.Control
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Pongal Holiday, College Day..."
+                                value={editForm.remarks}
+                                onChange={(e) => setEditForm((f) => ({ ...f, remarks: e.target.value }))}
+                            />
+                        </Form.Group>
+                    </Modal.Body>
+                    <Modal.Footer>
+                        <Button size="sm" variant="secondary" onClick={() => setShowEditModal(false)}>
+                            Cancel
+                        </Button>
+                        <Button size="sm" type="submit" variant="primary" disabled={saving}>
+                            {saving && <Spinner size="sm" className="me-1" />}
+                            Save Date
+                        </Button>
+                    </Modal.Footer>
+                </Form>
+            </Modal>
+
+            <Modal show={showBulkModal} onHide={() => setShowBulkModal(false)} centered>
+                <Modal.Header closeButton>
+                    <Modal.Title className="fs-6">
+                        <i className="bi bi-calendar-range text-primary me-2"></i>
+                        Bulk Holiday / Calendar Update
+                    </Modal.Title>
+                </Modal.Header>
+                <Form onSubmit={submitBulk}>
+                    <Modal.Body>
+                        <Row className="g-2 mb-3">
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">From Date *</Form.Label>
+                                <Form.Control
+                                    type="date"
+                                    required
+                                    value={bulkForm.from_date}
+                                    onChange={(e) => setBulkForm((f) => ({ ...f, from_date: e.target.value }))}
+                                />
+                            </Col>
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">To Date *</Form.Label>
+                                <Form.Control
+                                    type="date"
+                                    required
+                                    value={bulkForm.to_date}
+                                    onChange={(e) => setBulkForm((f) => ({ ...f, to_date: e.target.value }))}
+                                />
+                            </Col>
+                        </Row>
+                        <Row className="g-2 mb-3">
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Academic Year *</Form.Label>
+                                <Form.Control
+                                    type="text"
+                                    required
+                                    value={bulkForm.academic_year}
+                                    onChange={(e) => setBulkForm((f) => ({ ...f, academic_year: e.target.value }))}
+                                />
+                            </Col>
+                            <Col sm={6}>
+                                <Form.Label className="small fw-semibold">Session *</Form.Label>
+                                <Form.Select
+                                    value={bulkForm.session}
+                                    onChange={(e) => setBulkForm((f) => ({ ...f, session: e.target.value }))}
+                                >
+                                    <option value="June-November">June-November</option>
+                                    <option value="December-April">December-April</option>
+                                </Form.Select>
+                            </Col>
+                        </Row>
+                        <Form.Check
+                            type="switch"
+                            id="ac-bulk-working"
+                            className="mb-3 fw-medium"
+                            label={bulkForm.is_working_day ? "Mark as Working Days" : "Mark as Holiday / Non-Working"}
+                            checked={Boolean(bulkForm.is_working_day)}
+                            onChange={(e) => setBulkForm((f) => ({ ...f, is_working_day: e.target.checked }))}
+                        />
+                        {bulkForm.is_working_day && (
+                            <Row className="g-2 mb-3 align-items-center">
+                                <Col sm={7}>
+                                    <Form.Check
+                                        type="checkbox"
+                                        id="ac-bulk-auto-order"
+                                        label="Auto-assign Day Order (I–VI)"
+                                        checked={Boolean(bulkForm.auto_day_order)}
+                                        onChange={(e) => setBulkForm((f) => ({ ...f, auto_day_order: e.target.checked }))}
+                                    />
+                                </Col>
+                                <Col sm={5}>
+                                    <Form.Select
+                                        size="sm"
+                                        disabled={!bulkForm.auto_day_order}
+                                        value={bulkForm.start_day_order}
+                                        onChange={(e) => setBulkForm((f) => ({ ...f, start_day_order: Number(e.target.value) }))}
+                                    >
+                                        {["I", "II", "III", "IV", "V", "VI"].map((r, i) => (
+                                            <option key={r} value={i + 1}>Start at Day {r}</option>
+                                        ))}
+                                    </Form.Select>
+                                </Col>
+                            </Row>
+                        )}
+                        <Form.Group className="mb-3">
+                            <Form.Label className="small fw-semibold">Filter Weekdays (optional — leave unchecked for all days)</Form.Label>
+                            <div className="d-flex flex-wrap gap-2">
+                                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((label, idx) => (
+                                    <Form.Check
+                                        key={label}
+                                        inline
+                                        type="checkbox"
+                                        id={`ac-wd-${idx}`}
+                                        label={label}
+                                        checked={bulkForm.weekdays.includes(idx)}
+                                        onChange={() => toggleWeekday(idx)}
+                                    />
+                                ))}
+                            </div>
+                        </Form.Group>
+                        <Form.Group>
+                            <Form.Label className="small fw-semibold">Remarks / Holiday Name</Form.Label>
+                            <Form.Control
+                                type="text"
+                                maxLength={255}
+                                placeholder="e.g. Summer Vacation, Sunday, Exam Leave..."
+                                value={bulkForm.remarks}
+                                onChange={(e) => setBulkForm((f) => ({ ...f, remarks: e.target.value }))}
+                            />
+                        </Form.Group>
+                    </Modal.Body>
+                    <Modal.Footer>
+                        <Button size="sm" variant="secondary" onClick={() => setShowBulkModal(false)}>
+                            Cancel
+                        </Button>
+                        <Button size="sm" type="submit" variant="primary" disabled={saving}>
+                            {saving && <Spinner size="sm" className="me-1" />}
+                            Apply Bulk Update
+                        </Button>
+                    </Modal.Footer>
+                </Form>
             </Modal>
 
             <style>{`
@@ -533,6 +959,7 @@ export default function Index({ years, academicYear, session, calendar }) {
                 .ac-summary-card:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(79, 70, 229, 0.1); }
                 .ac-summary-card.ac-card-active { outline: 2px solid #4f46e5; background: #eef2ff; }
                 .ac-summary-icon { width: 44px; height: 44px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 20px; color: #fff; flex-shrink: 0; }
+                .ac-summary-icon.ac-total { background: #4f46e5; }
                 .ac-summary-icon.ac-working { background: #16a34a; }
                 .ac-summary-icon.ac-nonworking { background: #dc2626; }
                 .ac-summary-icon.ac-holiday { background: #f59e0b; }

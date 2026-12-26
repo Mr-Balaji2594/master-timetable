@@ -236,4 +236,184 @@ class LeaveAndBookingTest extends TestCase
             'purpose' => 'Seminar',
         ])->assertSessionHasNoErrors()->assertRedirect();
     }
+
+    public function test_resource_booking_allows_period_six_and_period_to_six(): void
+    {
+        $dept = Department::create(['name' => 'CS', 'code' => 'CS']);
+        $staff = Employee::factory()->create(['name' => 'Staff VI', 'department_id' => $dept->id]);
+        $resource = Resource::factory()->create(['resource_type' => 'smart_room', 'is_active' => true]);
+        $unit = ResourceUnit::factory()->create(['resource_id' => $resource->id, 'unit_number' => 'SR-106', 'status' => 'available']);
+
+        $date = now()->addDays(2)->toDateString();
+
+        // Book single Period VI
+        $this->actingAs($staff)->post('/resource-booking', [
+            'resource_type' => 'smart_room',
+            'resource_unit_ids' => [$unit->id],
+            'day' => '1',
+            'period' => '6',
+            'date' => $date,
+            'start_time' => '14:00',
+            'end_time' => '15:00',
+            'purpose' => 'Last Hour Seminar',
+        ])->assertSessionHasNoErrors()->assertRedirect();
+
+        // Book combined Period V - VI on a different day
+        $date2 = now()->addDays(3)->toDateString();
+        $this->actingAs($staff)->post('/resource-booking', [
+            'resource_type' => 'smart_room',
+            'resource_unit_ids' => [$unit->id],
+            'day' => '2',
+            'period' => '5',
+            'period_to' => '6',
+            'date' => $date2,
+            'start_time' => '13:00',
+            'end_time' => '15:00',
+            'purpose' => 'Combined Lab',
+        ])->assertSessionHasNoErrors()->assertRedirect();
+    }
+
+    public function test_third_permission_in_same_month_auto_converts_to_half_day_leave(): void
+    {
+        $dept = Department::create(['name' => 'CS', 'code' => 'CS']);
+        $staff = Employee::factory()->create([
+            'department_id' => $dept->id,
+            'casual_leave_limit' => 12,
+            'casual_leave_availed' => 0,
+            'early_permission_limit' => 5,
+            'late_permission_limit' => 5,
+        ]);
+
+        app(\App\Services\SettingsService::class)->set([
+            'leave_entry_window_enabled' => false,
+            'monthly_permission_limit' => 2,
+            'permission_auto_half_day_enabled' => true,
+        ]);
+
+        // Two existing permissions in the same month (one approved, one pending; plus a rejected one that shouldn't count)
+        $monthStart = now()->startOfMonth();
+        LeaveRequest::create([
+            'employee_id' => $staff->id,
+            'leave_date' => $monthStart->copy()->addDays(1)->toDateString(),
+            'due_date' => $monthStart->copy()->addDays(1)->toDateString(),
+            'start_time' => '09:00',
+            'due_time' => '10:00',
+            'nature' => 'late_permission',
+            'days' => 1.0,
+            'reason' => 'Late 1',
+            'status' => 'approved',
+        ]);
+        LeaveRequest::create([
+            'employee_id' => $staff->id,
+            'leave_date' => $monthStart->copy()->addDays(3)->toDateString(),
+            'due_date' => $monthStart->copy()->addDays(3)->toDateString(),
+            'start_time' => '14:00',
+            'due_time' => '15:00',
+            'nature' => 'early_permission',
+            'days' => 1.0,
+            'reason' => 'Early 2',
+            'status' => 'pending_hod',
+        ]);
+        LeaveRequest::create([
+            'employee_id' => $staff->id,
+            'leave_date' => $monthStart->copy()->addDays(4)->toDateString(),
+            'due_date' => $monthStart->copy()->addDays(4)->toDateString(),
+            'start_time' => '14:00',
+            'due_time' => '15:00',
+            'nature' => 'early_permission',
+            'days' => 1.0,
+            'reason' => 'Rejected should not count',
+            'status' => 'rejected',
+        ]);
+
+        // 3rd permission in same month -> auto-converted to 0.5 day casual leave
+        $thirdDate = $monthStart->copy()->addDays(6)->toDateString();
+        $this->actingAs($staff)->post('/leave', [
+            'leave_date' => $thirdDate,
+            'due_date' => $thirdDate,
+            'start_time' => '09:00',
+            'due_time' => '10:00',
+            'nature' => 'late_permission',
+            'days' => 1,
+            'reason' => 'Third permission',
+        ])->assertSessionHasNoErrors()->assertRedirect();
+
+        $third = LeaveRequest::where('employee_id', $staff->id)
+            ->whereDate('leave_date', $thirdDate)
+            ->first();
+        $this->assertNotNull($third);
+        $this->assertSame('casual', $third->nature);
+        $this->assertEquals(0.5, (float) $third->days);
+        $this->assertNull($third->start_time);
+        $this->assertNull($third->due_time);
+
+        // Permission in next month -> remains a permission
+        $nextMonthDate = $monthStart->copy()->addMonth()->addDays(2)->toDateString();
+        $this->actingAs($staff)->post('/leave', [
+            'leave_date' => $nextMonthDate,
+            'due_date' => $nextMonthDate,
+            'start_time' => '09:00',
+            'due_time' => '10:00',
+            'nature' => 'late_permission',
+            'days' => 1,
+            'reason' => 'Next month permission',
+        ])->assertSessionHasNoErrors()->assertRedirect();
+
+        $nextMonthLeave = LeaveRequest::where('employee_id', $staff->id)
+            ->whereDate('leave_date', $nextMonthDate)
+            ->first();
+        $this->assertNotNull($nextMonthLeave);
+        $this->assertSame('late_permission', $nextMonthLeave->nature);
+    }
+
+    public function test_third_permission_is_blocked_when_auto_half_day_is_disabled(): void
+    {
+        $dept = Department::create(['name' => 'CS', 'code' => 'CS']);
+        $staff = Employee::factory()->create([
+            'department_id' => $dept->id,
+            'early_permission_limit' => 5,
+            'late_permission_limit' => 5,
+        ]);
+
+        app(\App\Services\SettingsService::class)->set([
+            'leave_entry_window_enabled' => false,
+            'monthly_permission_limit' => 2,
+            'permission_auto_half_day_enabled' => false,
+        ]);
+
+        $monthStart = now()->startOfMonth();
+        LeaveRequest::create([
+            'employee_id' => $staff->id,
+            'leave_date' => $monthStart->copy()->addDays(1)->toDateString(),
+            'due_date' => $monthStart->copy()->addDays(1)->toDateString(),
+            'start_time' => '09:00',
+            'due_time' => '10:00',
+            'nature' => 'late_permission',
+            'days' => 1.0,
+            'reason' => 'P1',
+            'status' => 'approved',
+        ]);
+        LeaveRequest::create([
+            'employee_id' => $staff->id,
+            'leave_date' => $monthStart->copy()->addDays(2)->toDateString(),
+            'due_date' => $monthStart->copy()->addDays(2)->toDateString(),
+            'start_time' => '14:00',
+            'due_time' => '15:00',
+            'nature' => 'early_permission',
+            'days' => 1.0,
+            'reason' => 'P2',
+            'status' => 'approved',
+        ]);
+
+        $thirdDate = $monthStart->copy()->addDays(5)->toDateString();
+        $this->actingAs($staff)->post('/leave', [
+            'leave_date' => $thirdDate,
+            'due_date' => $thirdDate,
+            'start_time' => '09:00',
+            'due_time' => '10:00',
+            'nature' => 'late_permission',
+            'days' => 1,
+            'reason' => 'P3',
+        ])->assertSessionHasErrors('nature');
+    }
 }

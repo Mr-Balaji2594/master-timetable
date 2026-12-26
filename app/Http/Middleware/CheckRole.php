@@ -24,19 +24,22 @@ class CheckRole
             if ($role === 'admin' && $user->isAdmin()) {
                 return $next($request);
             }
-            if ($role === 'super_admin' && $user->isSuperAdmin()) {
-                return $next($request);
-            }
             if ($role === 'principal' && $user->isPrincipal()) {
                 return $next($request);
             }
             if ($role === 'vice_principal' && $user->isVicePrincipal()) {
                 return $next($request);
             }
-            if ($role === 'hod' && $user->isHOD()) {
+            if ($role === 'hod' && $user->actsAsHOD()) {
+                return $next($request);
+            }
+            if ($role === 'office_admin' && $user->isOfficeAdmin()) {
                 return $next($request);
             }
             if ($role === 'staff' && $user->isStaff()) {
+                return $next($request);
+            }
+            if ($user->role === $role) {
                 return $next($request);
             }
             if ($role === 'any') {

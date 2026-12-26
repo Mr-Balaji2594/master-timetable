@@ -5,15 +5,16 @@ namespace App\Models;
 use App\Services\ReferenceCache;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
+use Laravel\Sanctum\HasApiTokens;
 
 class Employee extends Authenticatable
 {
-    use HasFactory;
+    use HasApiTokens, HasFactory;
 
     protected static function booted(): void
     {
         static::saved(function (self $employee) {
-            if ($employee->wasRecentlyCreated || $employee->wasChanged(['name', 'emp_id', 'designation', 'department_id', 'is_active'])) {
+            if ($employee->wasRecentlyCreated || $employee->wasChanged(['name', 'emp_id', 'designation', 'department_id', 'role', 'is_active'])) {
                 ReferenceCache::forget(ReferenceCache::KEY_ACTIVE_EMPLOYEES);
             }
         });
@@ -27,11 +28,20 @@ class Employee extends Authenticatable
      */
     public const ROLE_LEVELS = [
         'staff' => 1,
+        'office_admin' => 2,
         'hod' => 2,
         'vice_principal' => 3,
         'principal' => 4,
         'admin' => 5,
-        'super_admin' => 6,
+    ];
+
+    public const DEFAULT_ROLE_LABELS = [
+        'staff' => 'Staff',
+        'office_admin' => 'Office Admin',
+        'hod' => 'HOD',
+        'vice_principal' => 'Vice Principal',
+        'principal' => 'Principal',
+        'admin' => 'Admin',
     ];
 
     public $timestamps = false;
@@ -49,13 +59,31 @@ class Employee extends Authenticatable
         'role', 'password', 'is_active', 'must_change_password',
     ];
 
-    protected $hidden = ['password', 'remember_token'];
+    public function safeTotpSecret(): ?string
+    {
+        try {
+            $secret = $this->totp_secret;
+
+            return is_string($secret) && $secret !== '' ? $secret : null;
+        } catch (\Illuminate\Contracts\Encryption\DecryptException) {
+            return null;
+        }
+    }
+
+    public function hasTotpConfigured(): bool
+    {
+        return $this->totp_confirmed_at !== null && $this->safeTotpSecret() !== null;
+    }
+
+    protected $hidden = ['password', 'remember_token', 'totp_secret'];
 
     protected function casts(): array
     {
         return [
             'is_active' => 'boolean',
             'must_change_password' => 'boolean',
+            'totp_secret' => 'encrypted',
+            'totp_confirmed_at' => 'datetime',
             'total_leave_per_year' => 'integer',
             'casual_leave_limit' => 'integer',
             'medical_leave_limit' => 'integer',
@@ -103,14 +131,14 @@ class Employee extends Authenticatable
         return $this->hasMany(LeaveRequest::class, 'employee_id');
     }
 
-    public function isSuperAdmin(): bool
+    public function salaryStructure()
     {
-        return $this->role === 'super_admin';
+        return $this->hasOne(SalaryStructure::class, 'employee_id');
     }
 
     public function isAdmin(): bool
     {
-        return in_array($this->role, ['admin', 'super_admin']);
+        return $this->role === 'admin';
     }
 
     public function isPrincipal(): bool
@@ -128,24 +156,272 @@ class Employee extends Authenticatable
         return $this->role === 'hod';
     }
 
+    /**
+     * All department IDs managed by this employee: their own department_id plus
+     * any department where hod_id points to them (e.g. a shared HOD for UG & PG).
+     *
+     * @return list<int>
+     */
+    public function managedDepartmentIds(): array
+    {
+        $ids = [];
+        if ($this->department_id !== null) {
+            $ids[] = (int) $this->department_id;
+        }
+
+        if ($this->isHOD()) {
+            foreach (\App\Services\ReferenceCache::departments() as $dept) {
+                if (isset($dept['hod_id']) && (int) $dept['hod_id'] === (int) $this->id) {
+                    $ids[] = (int) $dept['id'];
+                }
+            }
+        }
+
+        // Include departments temporarily delegated to this employee as Acting HOD.
+        foreach ($this->activeDelegatedDepartmentIds() as $deptId) {
+            $ids[] = $deptId;
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /** @var list<int>|null */
+    private ?array $cachedDelegatedDeptIds = null;
+
+    /**
+     * @return list<int>
+     */
+    public function activeDelegatedDepartmentIds(): array
+    {
+        if ($this->cachedDelegatedDeptIds !== null) {
+            return $this->cachedDelegatedDeptIds;
+        }
+
+        // Only staff, HOD, or VP can act as delegated HOD; skip query for admin/principal/office_admin.
+        if (! in_array($this->role, ['staff', 'hod', 'vice_principal'], true)) {
+            return $this->cachedDelegatedDeptIds = [];
+        }
+
+        try {
+            $cacheKey = 'emp.delegated_depts.' . $this->id;
+            $this->cachedDelegatedDeptIds = \Illuminate\Support\Facades\Cache::remember(
+                $cacheKey,
+                60,
+                function () {
+                    $hasTable = \Illuminate\Support\Facades\Cache::remember(
+                        'schema.exists.approval_delegations',
+                        600,
+                        fn () => \Illuminate\Support\Facades\Schema::hasTable('approval_delegations')
+                    );
+                    if (! $hasTable) {
+                        return [];
+                    }
+
+                    $today = now()->toDateString();
+                    $rows = ApprovalDelegation::query()
+                        ->with('fromEmployee:id,department_id')
+                        ->where('to_employee_id', $this->id)
+                        ->where('is_active', true)
+                        ->where('starts_on', '<=', $today)
+                        ->where('ends_on', '>=', $today)
+                        ->get(['id', 'from_employee_id', 'department_id']);
+
+                    $ids = [];
+                    foreach ($rows as $row) {
+                        if ($row->department_id) {
+                            $ids[] = (int) $row->department_id;
+                        } elseif ($row->fromEmployee?->department_id) {
+                            $ids[] = (int) $row->fromEmployee->department_id;
+                        }
+                    }
+
+                    return array_values(array_unique($ids));
+                }
+            );
+
+            return $this->cachedDelegatedDeptIds;
+        } catch (\Throwable) {
+            return $this->cachedDelegatedDeptIds = [];
+        }
+    }
+
+    public function hasActiveDelegation(): bool
+    {
+        return $this->activeDelegatedDepartmentIds() !== [];
+    }
+
+    public function actsAsHOD(): bool
+    {
+        return $this->isHOD() || $this->hasActiveDelegation();
+    }
+
+    public function managesDepartment(?int $departmentId): bool
+    {
+        if ($departmentId === null) {
+            return false;
+        }
+
+        return in_array((int) $departmentId, $this->managedDepartmentIds(), true);
+    }
+
+    public function isOfficeAdmin(): bool
+    {
+        return $this->role === 'office_admin';
+    }
+
     public function isManagement(): bool
     {
-        return in_array($this->role, ['admin', 'super_admin', 'principal', 'vice_principal', 'hod']);
+        return in_array($this->role, ['admin', 'principal', 'vice_principal', 'hod']);
     }
 
     public function isStaff(): bool
     {
-        return $this->role === 'staff';
+        return ! $this->isManagement();
+    }
+
+    /**
+     * Configured employee roles from Settings, merged with built-in defaults.
+     *
+     * @return list<array{key: string, label: string, level: int, enabled: bool}>
+     */
+    public static function configuredRoles(): array
+    {
+        $defaults = [];
+        foreach (self::ROLE_LEVELS as $key => $level) {
+            $defaults[$key] = [
+                'key' => $key,
+                'label' => self::DEFAULT_ROLE_LABELS[$key] ?? ucwords(str_replace('_', ' ', $key)),
+                'level' => $level,
+                'enabled' => true,
+            ];
+        }
+
+        $raw = setting('employee_roles', '');
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+        } elseif (is_array($raw)) {
+            $decoded = $raw;
+        } else {
+            $decoded = null;
+        }
+
+        if (! is_array($decoded) || $decoded === []) {
+            return array_values($defaults);
+        }
+
+        $out = [];
+        foreach ($decoded as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $key = strtolower(trim((string) ($item['key'] ?? '')));
+            if ($key === '' || $key === 'super_admin' || ! preg_match('/^[a-z][a-z0-9_]{0,19}$/', $key)) {
+                continue;
+            }
+            $label = trim((string) ($item['label'] ?? ''));
+            $level = max(1, min(5, (int) ($item['level'] ?? ($defaults[$key]['level'] ?? 1))));
+            $enabled = array_key_exists('enabled', $item) ? (bool) $item['enabled'] : true;
+            if ($key === 'admin') {
+                $enabled = true;
+            }
+
+            $out[$key] = [
+                'key' => $key,
+                'label' => $label !== '' ? $label : ($defaults[$key]['label'] ?? ucwords(str_replace('_', ' ', $key))),
+                'level' => $defaults[$key]['level'] ?? $level,
+                'enabled' => $enabled,
+            ];
+        }
+
+        // Ensure built-in roles always exist even if omitted from saved JSON.
+        foreach ($defaults as $key => $def) {
+            if (! isset($out[$key])) {
+                $out[$key] = $def;
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /**
+     * Configured employee designations from Settings, falling back to defaults.
+     *
+     * @return list<array{name: string, enabled: bool}>
+     */
+    public static function configuredDesignations(): array
+    {
+        $defaults = [
+            ['name' => 'Assistant Professor', 'enabled' => true],
+            ['name' => 'Associate Professor', 'enabled' => true],
+            ['name' => 'Professor', 'enabled' => true],
+            ['name' => 'Head of Department', 'enabled' => true],
+            ['name' => 'Lab Assistant', 'enabled' => true],
+            ['name' => 'Office Admin', 'enabled' => true],
+        ];
+
+        $raw = setting('employee_designations', '');
+        $decoded = is_string($raw) && $raw !== ''
+            ? json_decode($raw, true)
+            : (is_array($raw) ? $raw : null);
+
+        if (! is_array($decoded) || $decoded === []) {
+            return $defaults;
+        }
+
+        $out = [];
+        $seen = [];
+        foreach ($decoded as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $name = trim((string) ($item['name'] ?? ''));
+            if ($name === '' || mb_strlen($name) > 50) {
+                continue;
+            }
+            $lower = mb_strtolower($name);
+            if (isset($seen[$lower])) {
+                continue;
+            }
+            $seen[$lower] = true;
+            $out[] = [
+                'name' => $name,
+                'enabled' => array_key_exists('enabled', $item) ? (bool) $item['enabled'] : true,
+            ];
+        }
+
+        return $out !== [] ? $out : $defaults;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public static function allRoleLevels(): array
+    {
+        $levels = self::ROLE_LEVELS;
+        foreach (self::configuredRoles() as $role) {
+            if (! isset($levels[$role['key']])) {
+                $levels[$role['key']] = $role['level'];
+            }
+        }
+
+        return $levels;
     }
 
     public function roleLevel(): int
     {
-        return self::ROLE_LEVELS[$this->role] ?? 0;
+        $levels = self::allRoleLevels();
+
+        return $levels[$this->role] ?? 0;
     }
 
     public function outranks(string $role): bool
     {
-        return $this->roleLevel() > (self::ROLE_LEVELS[$role] ?? PHP_INT_MAX);
+        $levels = self::allRoleLevels();
+
+        return $this->roleLevel() > ($levels[$role] ?? PHP_INT_MAX);
     }
 
     public function outranksEmployee(?self $other): bool
@@ -160,23 +436,19 @@ class Employee extends Authenticatable
     /**
      * Is this account allowed to grant $role to somebody else?
      *
-     * - super_admin: everything.
-     * - admin: every account except super_admin (so a compromised admin
-     *   cannot mint a super_admin, but administrators stay manageable).
+     * - admin: everything.
      * - everyone else: strictly below their own rank.
      */
     public function canAssignRole(string $role): bool
     {
-        if (! array_key_exists($role, self::ROLE_LEVELS)) {
+        $levels = self::allRoleLevels();
+
+        if (! array_key_exists($role, $levels)) {
             return false;
         }
 
-        if ($this->isSuperAdmin()) {
-            return true;
-        }
-
         if ($this->isAdmin()) {
-            return $role !== 'super_admin';
+            return true;
         }
 
         return $this->outranks($role);
@@ -193,28 +465,27 @@ class Employee extends Authenticatable
             return false;
         }
 
-        if ($this->isSuperAdmin()) {
-            return true;
-        }
-
         if ($this->isAdmin()) {
-            return ! $other->isSuperAdmin();
+            return true;
         }
 
         return $this->outranksEmployee($other);
     }
 
     /**
-     * Every role this account is allowed to grant.
+     * Every enabled role this account is allowed to grant.
      *
      * @return list<string>
      */
     public function assignableRoles(): array
     {
-        return array_keys(array_filter(
-            self::ROLE_LEVELS,
-            fn (string $role) => $this->canAssignRole($role),
-            ARRAY_FILTER_USE_KEY
-        ));
+        $enabledKeys = [];
+        foreach (self::configuredRoles() as $role) {
+            if ($role['enabled'] && $this->canAssignRole($role['key'])) {
+                $enabledKeys[] = $role['key'];
+            }
+        }
+
+        return $enabledKeys;
     }
 }

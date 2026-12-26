@@ -21,15 +21,61 @@ export default function Index({ assignments, employees, subjects, departments })
     const { auth, flash } = usePage().props
     const user = auth?.user
     const [show, setShow] = useState(false)
+    const [selectedDept, setSelectedDept] = useState('')
     const [selectedEmp, setSelectedEmp] = useState(user?.role === 'staff' ? user.id : '')
+    const [selectedSubject, setSelectedSubject] = useState('')
     const [subjectSearch, setSubjectSearch] = useState('')
 
-    const isStaff = user?.role === 'staff'
-    const canAssign = ['admin', 'super_admin', 'hod'].includes(user?.role)
+    const isStaff = !['admin', 'principal', 'vice_principal', 'hod'].includes(user?.role)
+    const canAssign = ['admin', 'hod'].includes(user?.role)
 
-    const visible = isStaff ? assignments.filter(s => s.employee_id === user.id) : assignments
-    const filtered = selectedEmp ? visible.filter(s => s.employee_id == selectedEmp) : visible
-    const empList = isStaff ? employees.filter(e => e.id === user.id) : employees
+    const visible = useMemo(
+        () => (isStaff ? assignments.filter(s => s.employee_id === user.id) : assignments),
+        [isStaff, assignments, user?.id]
+    )
+
+    const deptOptions = useMemo(() => {
+        if (Array.isArray(departments) && departments.length > 0) {
+            return departments.map(d => ({ value: d.name, label: d.name }))
+        }
+        const names = [...new Set(visible.map(a => a.employee?.department).filter(Boolean))]
+        return names.sort().map(name => ({ value: name, label: name }))
+    }, [departments, visible])
+
+    const subjectOptions = useMemo(() => {
+        return subjects.map(s => ({
+            value: s.id,
+            label: `${s.name} (${s.code})${s.department?.name ? ` — ${s.department.name}` : ''}`,
+        }))
+    }, [subjects])
+
+    const filtered = useMemo(() => {
+        return visible.filter(a => {
+            if (selectedDept && a.employee?.department !== selectedDept && a.subject?.department?.name !== selectedDept) {
+                return false
+            }
+            if (selectedEmp && a.employee_id != selectedEmp) {
+                return false
+            }
+            if (selectedSubject && a.subject_id != selectedSubject) {
+                return false
+            }
+            return true
+        })
+    }, [visible, selectedDept, selectedEmp, selectedSubject])
+
+    const kpis = useMemo(() => ({
+        totalAssignments: visible.length,
+        uniqueStaff: new Set(visible.map(a => a.employee_id)).size,
+        uniqueSubjects: new Set(visible.map(a => a.subject_id)).size,
+    }), [visible])
+
+    const hasActiveFilter = Boolean(selectedDept || (!isStaff && selectedEmp) || selectedSubject)
+    const clearFilters = () => {
+        setSelectedDept('')
+        setSelectedEmp(isStaff ? user.id : '')
+        setSelectedSubject('')
+    }
 
     const defaults = { employee_id: user?.role === 'staff' ? user.id : '', subject_ids: [] }
     const { control, handleSubmit, reset, watch, setValue, setError, formState: { errors } } = useForm({
@@ -90,25 +136,156 @@ export default function Index({ assignments, employees, subjects, departments })
             <Head title="Staff Subjects - Master Timetable" />
             <FlashAlert message={flash?.success} />
 
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h4 className="mb-1 fw-bold">
+                        <i className="bi bi-journal-bookmark me-2 text-primary"></i>Subject Assignments
+                    </h4>
+                    <p className="text-muted mb-0 small">
+                        Manage and track faculty-to-subject allocations across departments.
+                    </p>
+                </div>
+                {canAssign && (
+                    <Button onClick={() => openAssign('')}>
+                        <i className="bi bi-plus-lg me-1"></i>Assign Subjects
+                    </Button>
+                )}
+            </div>
+
+            <Row className="g-3 mb-3">
+                <Col md={4}>
+                    <Card
+                        className="stat-card h-100"
+                        role="button"
+                        onClick={clearFilters}
+                        title="Click to show all assignments"
+                    >
+                        <Card.Body className="d-flex align-items-center gap-3">
+                            <div className="stat-icon bg-primary bg-opacity-10 text-primary m-0 flex-shrink-0">
+                                <i className="bi bi-collection"></i>
+                            </div>
+                            <div>
+                                <div className="stat-value">{kpis.totalAssignments}</div>
+                                <p className="stat-label">Total Assignments</p>
+                            </div>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col md={4}>
+                    <Card className="stat-card h-100">
+                        <Card.Body className="d-flex align-items-center gap-3">
+                            <div className="stat-icon bg-success bg-opacity-10 text-success m-0 flex-shrink-0">
+                                <i className="bi bi-people"></i>
+                            </div>
+                            <div>
+                                <div className="stat-value">{kpis.uniqueStaff}</div>
+                                <p className="stat-label">Unique Staff</p>
+                            </div>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col md={4}>
+                    <Card className="stat-card h-100">
+                        <Card.Body className="d-flex align-items-center gap-3">
+                            <div className="stat-icon bg-info bg-opacity-10 text-info m-0 flex-shrink-0">
+                                <i className="bi bi-book"></i>
+                            </div>
+                            <div>
+                                <div className="stat-value">{kpis.uniqueSubjects}</div>
+                                <p className="stat-label">Unique Subjects</p>
+                            </div>
+                        </Card.Body>
+                    </Card>
+                </Col>
+            </Row>
+
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">Subject Assignments</h5>
-                        {canAssign && <Button onClick={() => openAssign('')}><i className="bi bi-plus-lg me-1"></i>Assign Subjects</Button>}
-                    </div>
-                    {!isStaff && <Row className="mb-3"><Col md={3}>
-                        <Select2 value={selectedEmp} onChange={v => setSelectedEmp(v)}
-                            options={employees.map(e => ({ value: e.id, label: e.name }))} placeholder="All Employees" />
-                    </Col></Row>}
+                    <Row className="g-2 align-items-center mb-3">
+                        {!isStaff && (
+                            <>
+                                <Col md={3}>
+                                    <Select2
+                                        value={selectedDept}
+                                        onChange={v => setSelectedDept(v || '')}
+                                        options={deptOptions}
+                                        placeholder="All Departments"
+                                    />
+                                </Col>
+                                <Col md={3}>
+                                    <Select2
+                                        value={selectedEmp}
+                                        onChange={v => setSelectedEmp(v || '')}
+                                        options={employees.map(e => ({ value: e.id, label: e.name }))}
+                                        placeholder="All Employees"
+                                    />
+                                </Col>
+                            </>
+                        )}
+                        <Col md={isStaff ? 4 : 3}>
+                            <Select2
+                                value={selectedSubject}
+                                onChange={v => setSelectedSubject(v || '')}
+                                options={subjectOptions}
+                                placeholder="All Subjects"
+                            />
+                        </Col>
+                        <Col className="d-flex align-items-center justify-content-md-end gap-2">
+                            {hasActiveFilter && (
+                                <Button size="sm" variant="outline-secondary" onClick={clearFilters}>
+                                    <i className="bi bi-x-circle me-1"></i>Clear Filters
+                                </Button>
+                            )}
+                            <Badge bg="light" text="dark" className="px-3 py-2 fw-medium">
+                                Showing {filtered.length} of {visible.length}
+                            </Badge>
+                        </Col>
+                    </Row>
                     <DataTable data={filtered} columns={[
-                        { header: 'Employee', accessorKey: 'employee.name' },
-                        { header: 'Department', accessorKey: 'employee.department', cell: ({ getValue }) => getValue() || '-' },
-                        { header: 'Subject', accessorKey: 'subject.name', cell: ({ row }) => `${row.original.subject?.name} (${row.original.subject?.code})` },
+                        {
+                            header: 'Employee',
+                            accessorKey: 'employee.name',
+                            cell: ({ row }) => (
+                                <div className="d-flex align-items-center gap-2">
+                                    <span className="fw-semibold">{row.original.employee?.name}</span>
+                                    {row.original.employee?.emp_id && (
+                                        <Badge bg="light" text="dark" className="fw-normal">
+                                            {row.original.employee.emp_id}
+                                        </Badge>
+                                    )}
+                                </div>
+                            ),
+                        },
+                        {
+                            header: 'Department',
+                            accessorKey: 'employee.department',
+                            cell: ({ getValue }) => {
+                                const val = getValue()
+                                return val ? <Badge bg="secondary" className="fw-normal">{val}</Badge> : <span className="text-muted">-</span>
+                            },
+                        },
+                        {
+                            header: 'Subject',
+                            accessorKey: 'subject.name',
+                            cell: ({ row }) => (
+                                <div className="d-flex align-items-center flex-wrap gap-2">
+                                    <span>{row.original.subject?.name}</span>
+                                    {row.original.subject?.code && (
+                                        <Badge bg="primary">{row.original.subject.code}</Badge>
+                                    )}
+                                    {row.original.subject?.department?.name && (
+                                        <Badge bg="info" text="dark" className="fw-normal">
+                                            {row.original.subject.department.name}
+                                        </Badge>
+                                    )}
+                                </div>
+                            ),
+                        },
                         { header: 'Actions', id: 'actions', enableSorting: false, cell: ({ row }) => (
                             canAssign ? (
                                 <>
-                                    <Button size="sm" variant="outline-primary" className="me-1" onClick={() => openAssign(String(row.original.employee_id))}><i className="bi bi-pencil-square"></i></Button>
-                                    <Button size="sm" variant="outline-danger" onClick={() => handleDelete(row.original)}><i className="bi bi-trash"></i></Button>
+                                    <Button size="sm" variant="outline-primary" className="me-1" title="Edit employee subjects" onClick={() => openAssign(String(row.original.employee_id))}><i className="bi bi-pencil-square"></i></Button>
+                                    <Button size="sm" variant="outline-danger" title="Remove assignment" onClick={() => handleDelete(row.original)}><i className="bi bi-trash"></i></Button>
                                 </>
                             ) : null
                         )},

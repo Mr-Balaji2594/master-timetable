@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 use App\Http\Requests\BookingRequestRequest;
 use App\Services\ApprovalService;
+use App\Services\ResourceBookingService;
 
 class BookingRequestController extends Controller
 {
@@ -26,6 +27,7 @@ class BookingRequestController extends Controller
      */
     public function adminIndex()
     {
+        ResourceBookingService::releaseExpiredBookings();
         $user = Auth::user();
 
         $queries = BookingRequest::select([
@@ -84,16 +86,38 @@ class BookingRequestController extends Controller
         });
 
         $statsRow = BookingRequest::query()
-            ->selectRaw("COUNT(*) as total, SUM(status = 'pending_approval') as pending, SUM(status = 'approved') as approved, SUM(status = 'rejected') as rejected")
+            ->selectRaw("COUNT(*) as total, SUM(status = 'pending_approval') as pending, SUM(status = 'approved') as approved, SUM(status = 'rejected') as rejected, SUM(status = 'expired') as expired")
             ->first();
+
+        $resources = \App\Models\Resource::select(['id', 'name', 'resource_type', 'is_active'])
+            ->with(['units' => function ($query) {
+                $query->select('id', 'resource_id', 'unit_number', 'status');
+            }])
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get()
+            ->map(fn ($resource) => [
+                'id' => $resource->id,
+                'name' => $resource->name,
+                'resource_type' => $resource->resource_type,
+                'units' => $resource->units->map(fn ($unit) => [
+                    'id' => $unit->id,
+                    'unit_number' => $unit->unit_number,
+                    'status' => $unit->status,
+                ]),
+            ]);
 
         return Inertia::render('ResourceBooking/Admin/Index', [
             'bookingRequests' => $bookingRequests,
+            'resources' => $resources,
+            'academicDays' => \App\Models\AcademicCalendar::workingDayMap(),
+            'isAdmin' => $user->isAdmin() || $user->isOfficeAdmin(),
             'stats' => [
                 'total' => (int) $statsRow->total,
                 'pending' => (int) $statsRow->pending,
                 'approved' => (int) $statsRow->approved,
                 'rejected' => (int) $statsRow->rejected,
+                'expired' => (int) $statsRow->expired,
             ],
         ]);
     }
@@ -103,10 +127,11 @@ class BookingRequestController extends Controller
      */
     public function show(BookingRequest $bookingRequest)
     {
+        ResourceBookingService::releaseExpiredBookings();
         $user = Auth::user();
 
         // Check authorization
-        $canView = $user->isAdmin() || $user->isSuperAdmin() || $user->isPrincipal()
+        $canView = $user->isAdmin() || $user->isPrincipal() || $user->isOfficeAdmin()
             || ($bookingRequest->employee_id === $user->id);
 
         if (!$canView) {
@@ -115,7 +140,7 @@ class BookingRequestController extends Controller
 
         $request = BookingRequest::with(['employee.department', 'admin', 'items.resourceUnit.resource'])->findOrFail($bookingRequest->id);
 
-        $isAdmin = $user->isAdmin() || $user->isSuperAdmin() || $user->isPrincipal();
+        $isAdmin = $user->isAdmin() || $user->isPrincipal() || $user->isOfficeAdmin();
 
         return Inertia::render('ResourceBooking/Admin/RequestDetail', [
             'bookingRequest' => [
@@ -163,72 +188,88 @@ class BookingRequestController extends Controller
     {
         $user = Auth::user();
 
+        ResourceBookingService::releaseExpiredBookings();
+
         $data = $request->validated();
 
+        $resourceUnitIds = array_values(array_unique(array_map('intval', $data['resource_unit_ids'] ?? [])));
+
         // Handheld Projector: enforce max 1 unit per booking
-        if (($data['resource_type'] ?? '') === 'handheld_projector' && count($data['resource_unit_ids'] ?? []) > 1) {
+        if (($data['resource_type'] ?? '') === 'handheld_projector' && count($resourceUnitIds) > 1) {
             return back()->withErrors(['resource_unit_ids' => 'You can only select 1 handheld projector per booking.']);
         }
 
-        $this->assertNoUnitConflicts(
-            $data['resource_unit_ids'] ?? [],
-            $data['date'] . ' ' . $data['start_time'],
-            $data['date'] . ' ' . $data['end_time']
-        );
+        // Verify selected units actually belong to the requested active resource type
+        $validCount = ResourceUnit::whereIn('id', $resourceUnitIds)
+            ->whereHas('resource', fn ($q) => $q->where('resource_type', $data['resource_type'])->where('is_active', true))
+            ->count();
+        if ($validCount !== count($resourceUnitIds)) {
+            return back()->withErrors(['resource_unit_ids' => 'One or more selected units do not belong to the chosen active resource type.']);
+        }
 
         // Generate request number: ATASC/SHB/YEAR/MONTH/DEPARTMENTCODE/NUM
         $department = $user->department;
         $deptCode = $department->code ?? '00';
         $year = now()->format('Y');
         $month = now()->format('m');
-
-        // Get next sequential number for this department in this month
         $prefix = "ATASC/SHB/{$year}/{$month}/{$deptCode}/";
-        $lastRequest = BookingRequest::where('request_number', 'like', $prefix . '%')
-            ->orderByDesc('request_number')
-            ->first();
 
-        if ($lastRequest) {
-            $lastNum = (int) substr($lastRequest->request_number, strrpos($lastRequest->request_number, '/') + 1);
-            $nextNum = str_pad($lastNum + 1, 2, '0', STR_PAD_LEFT);
-        } else {
-            $nextNum = '01';
-        }
-        $requestNumber = $prefix . $nextNum;
+        $bookingRequest = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $resourceUnitIds, $prefix) {
+            $this->assertNoUnitConflicts(
+                $resourceUnitIds,
+                $data['date'] . ' ' . $data['start_time'],
+                $data['date'] . ' ' . $data['end_time']
+            );
 
-        // Create the booking request
-        $bookingRequest = BookingRequest::create([
-            'request_number' => $requestNumber,
-            'employee_id' => $user->id,
-            'department_id' => $user->department_id,
-            'purpose' => $data['purpose'],
-            'description' => $data['description'] ?? null,
-            'status' => 'pending_approval',
-            'requested_at' => now(),
-            'approved_at' => null,
-            'rejected_at' => null,
-            'cancelled_at' => null,
-            'completed_at' => null,
-            'admin_id' => null,
-            'remarks' => null,
-            'expires_at' => null,
-        ]);
+            // Order by id DESC (not lexicographical request_number) so numbers past 99 never collide.
+            $lastRequest = BookingRequest::where('request_number', 'like', $prefix . '%')
+                ->lockForUpdate()
+                ->orderByDesc('id')
+                ->first(['request_number']);
 
-        // Create pending items for the resources
-        $resourceUnitIds = $data['resource_unit_ids'] ?? [];
+            $lastNum = $lastRequest
+                ? (int) substr($lastRequest->request_number, strrpos($lastRequest->request_number, '/') + 1)
+                : 0;
+            $requestNumber = $prefix . str_pad((string) ($lastNum + 1), 2, '0', STR_PAD_LEFT);
 
-        if (!empty($resourceUnitIds)) {
-            foreach ($resourceUnitIds as $unitId) {
-                BookingRequestItem::create([
-                    'booking_request_id' => $bookingRequest->id,
+            $created = BookingRequest::create([
+                'request_number' => $requestNumber,
+                'employee_id' => $user->id,
+                'department_id' => $user->department_id,
+                'purpose' => $data['purpose'],
+                'description' => $data['description'] ?? null,
+                'status' => 'pending_approval',
+                'requested_at' => now(),
+                'approved_at' => null,
+                'rejected_at' => null,
+                'cancelled_at' => null,
+                'completed_at' => null,
+                'admin_id' => null,
+                'remarks' => null,
+                'expires_at' => $data['date'] . ' ' . $data['end_time'],
+            ]);
+
+            if ($resourceUnitIds !== []) {
+                $now = now();
+                $startDt = $data['date'] . ' ' . $data['start_time'];
+                $endDt = $data['date'] . ' ' . $data['end_time'];
+                $items = array_map(fn ($unitId) => [
+                    'booking_request_id' => $created->id,
                     'resource_unit_id' => $unitId,
-                    'booking_start' => $data['date'] . ' ' . $data['start_time'],
-                    'booking_end' => $data['date'] . ' ' . $data['end_time'],
+                    'booking_start' => $startDt,
+                    'booking_end' => $endDt,
                     'status' => 'pending',
-                ]);
-            }
-        }
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ], $resourceUnitIds);
 
+                BookingRequestItem::insert($items);
+            }
+
+            return $created;
+        });
+
+        $requestNumber = $bookingRequest->request_number;
         audit_log('booking_request_create', "Created booking request: {$requestNumber} by employee {$user->emp_id}");
 
         return redirect()->route('resource-booking.index')
@@ -242,7 +283,7 @@ class BookingRequestController extends Controller
     {
         $user = Auth::user();
 
-        if (! $bookingRequest->canBeCancelledBy($user)) {
+        if (! $bookingRequest->canBeCancelledBy($user) || ($user->isOfficeAdmin() && (int) $bookingRequest->employee_id !== (int) $user->id)) {
             abort(403, 'You cannot edit this booking request.');
         }
 
@@ -263,44 +304,53 @@ class BookingRequestController extends Controller
             $bookingRequest->id
         );
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($bookingRequest, $data) {
+        $resourceUnitIds = array_values(array_unique(array_map('intval', $data['resource_unit_ids'] ?? [])));
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($bookingRequest, $data, $resourceUnitIds) {
             $bookingRequest->update([
                 'purpose' => $data['purpose'],
                 'description' => $data['description'] ?? null,
+                'expires_at' => $data['date'] . ' ' . $data['end_time'],
             ]);
 
             $bookingRequest->items()->delete();
 
-            foreach (($data['resource_unit_ids'] ?? []) as $unitId) {
-                BookingRequestItem::create([
+            if ($resourceUnitIds !== []) {
+                $now = now();
+                $startDt = $data['date'] . ' ' . $data['start_time'];
+                $endDt = $data['date'] . ' ' . $data['end_time'];
+                $items = array_map(fn ($unitId) => [
                     'booking_request_id' => $bookingRequest->id,
                     'resource_unit_id' => $unitId,
-                    'booking_start' => $data['date'] . ' ' . $data['start_time'],
-                    'booking_end' => $data['date'] . ' ' . $data['end_time'],
+                    'booking_start' => $startDt,
+                    'booking_end' => $endDt,
                     'status' => 'pending',
-                ]);
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ], $resourceUnitIds);
+
+                BookingRequestItem::insert($items);
             }
         });
 
         audit_log('booking_request_update', "Updated booking request: {$bookingRequest->request_number} by employee {$user->emp_id}");
 
-        return redirect()->route('resource-booking.index')
-            ->with('success', "Booking request {$bookingRequest->request_number} updated successfully.");
+        return back()->with('success', "Booking request {$bookingRequest->request_number} updated successfully.");
     }
 
     /**
-     * Delete a pending or cancelled booking request (requester or admin)
+     * Delete a pending or cancelled booking request (admin only)
      */
     public function destroy(BookingRequest $bookingRequest)
     {
         $user = Auth::user();
 
-        if (! $bookingRequest->canBeCancelledBy($user)) {
-            abort(403, 'You cannot delete this booking request.');
+        if (! $user->isAdmin()) {
+            abort(403, 'Only administrators can delete booking requests.');
         }
 
-        if (! in_array($bookingRequest->status, ['pending_approval', 'cancelled'], true)) {
-            return back()->with('error', 'Only pending or cancelled booking requests can be deleted.');
+        if (! in_array($bookingRequest->status, ['pending_approval', 'cancelled', 'expired'], true)) {
+            return back()->with('error', 'Only pending, cancelled, or expired booking requests can be deleted.');
         }
 
         $requestNumber = $bookingRequest->request_number;
@@ -312,7 +362,12 @@ class BookingRequestController extends Controller
 
         audit_log('booking_request_delete', "Deleted booking request: {$requestNumber} by employee {$user->emp_id}");
 
-        return redirect()->route('resource-booking.index')
+        $previous = url()->previous();
+        $targetRoute = str_ends_with(parse_url($previous, PHP_URL_PATH) ?: '', '/resource-booking')
+            ? 'resource-booking.index'
+            : 'resource-booking.admin';
+
+        return redirect()->route($targetRoute)
             ->with('success', "Booking request {$requestNumber} deleted successfully.");
     }
 
@@ -334,6 +389,13 @@ class BookingRequestController extends Controller
         $remarks = $request->validate(['remarks' => 'nullable|string|max:1000'])['remarks'] ?? '';
 
         $result = $this->approvalService->approve($bookingRequest, $user, $remarks);
+        \App\Services\NotificationService::notify(
+            (int) $bookingRequest->employee_id,
+            'Resource Booking Approved',
+            "Your booking request ({$bookingRequest->purpose}) has been approved.",
+            'success',
+            "/resource-booking/{$bookingRequest->id}"
+        );
 
         return back()->with('success', $result['message']);
     }
@@ -356,6 +418,37 @@ class BookingRequestController extends Controller
         $remarks = $request->validate(['remarks' => 'nullable|string|max:1000'])['remarks'] ?? '';
 
         $result = $this->approvalService->reject($bookingRequest, $user, $remarks);
+        \App\Services\NotificationService::notify(
+            (int) $bookingRequest->employee_id,
+            'Resource Booking Rejected',
+            "Your booking request ({$bookingRequest->purpose}) was rejected." . ($remarks !== '' ? " Reason: {$remarks}" : ''),
+            'danger',
+            "/resource-booking/{$bookingRequest->id}"
+        );
+
+        return back()->with('success', $result['message']);
+    }
+
+    /**
+     * Manually release allocated resources and complete an approved booking request (admin/principal only)
+     */
+    public function complete(Request $request, BookingRequest $bookingRequest)
+    {
+        $user = Auth::user();
+
+        if (! $bookingRequest->canBeApprovedBy($user)) {
+            abort(403, 'You cannot complete this booking request.');
+        }
+
+        if ($bookingRequest->status !== 'approved') {
+            return back()->withErrors(['status' => 'Only approved booking requests can be released and completed.']);
+        }
+
+        $remarks = $request->validate(['remarks' => 'nullable|string|max:1000'])['remarks'] ?? '';
+
+        $result = $this->approvalService->complete($bookingRequest, $user, $remarks);
+
+        audit_log('booking_request_complete', "Manually released and completed booking request: {$bookingRequest->request_number} by employee {$user->emp_id}");
 
         return back()->with('success', $result['message']);
     }
@@ -377,12 +470,17 @@ class BookingRequestController extends Controller
 
         $remarks = $request->validate(['remarks' => 'nullable|string|max:1000'])['remarks'] ?? '';
 
-        $bookingRequest->update([
-            'status' => 'cancelled',
-            'cancelled_at' => now(),
-            'admin_id' => $user->id,
-            'remarks' => $remarks ?: 'Cancelled by requester',
-        ]);
+        \Illuminate\Support\Facades\DB::transaction(function () use ($bookingRequest, $user, $remarks) {
+            $bookingRequest->update([
+                'status' => 'cancelled',
+                'cancelled_at' => now(),
+                'admin_id' => $user->id,
+                'remarks' => $remarks ?: 'Cancelled by requester',
+            ]);
+
+            $bookingRequest->items()->whereIn('status', ['pending', 'allocated'])->update(['status' => 'released']);
+        });
+        ResourceBookingService::releaseExpiredBookings();
 
         return back()->with('success', 'Booking request cancelled successfully.');
     }

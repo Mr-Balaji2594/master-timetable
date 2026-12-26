@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import FlashAlert from "../../../Components/FlashAlert";
 import { showConfirmCustom, showError } from "../../../Helpers/sweetAlert";
+import { formatDateToTime12 } from "../../../Helpers/timeFormat";
 import AuthenticatedLayout from "../../../Layouts/Authenticated";
 
 const humanize = (s) =>
@@ -22,6 +23,7 @@ export default function RequestDetail() {
     const { props } = usePage();
     const bookingRequest = props.bookingRequest;
     const isAdmin = props.isAdmin;
+    const isAdminOnly = props.auth?.user?.role === "admin";
     const institution = props.settings?.institution_name || "Master Timetable";
 
     const [remarks, setRemarks] = useState("");
@@ -89,6 +91,19 @@ export default function RequestDetail() {
         }
     };
 
+    const handleComplete = async () => {
+        const res = await showConfirmCustom({
+            title: "Release & Complete Booking?",
+            text: "Release the allocated resource unit(s) and mark this booking as completed?",
+            icon: "question",
+            confirmText: "Release & Complete",
+            confirmColor: "#0dcaf0",
+        });
+        if (res.isConfirmed) {
+            router.post(`/resource-booking/${reqKey}/complete`, { remarks });
+        }
+    };
+
     const buildPdfBlob = async () => {
         const [{ pdf }, { default: BookingRequestPDF }] = await Promise.all([
             import("@react-pdf/renderer"),
@@ -103,19 +118,26 @@ export default function RequestDetail() {
     };
 
     const handleDownloadPdf = async () => {
-        if (pdfBusy) return;
+        if (pdfBusy || bookingRequest?.status !== "approved") return;
+        const win = window.open("", "_blank");
         setPdfBusy(true);
         try {
             const blob = await buildPdfBlob();
             const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `${(bookingRequest.request_number || "BookingRequest").replace(/[\\/:*?"<>|]+/g, "-")}.pdf`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            if (win) {
+                win.location.href = url;
+            } else {
+                const a = document.createElement("a");
+                a.href = url;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         } catch (err) {
+            if (win) win.close();
             console.error(err);
             showError("Failed to generate the PDF. Please try again.");
         } finally {
@@ -124,39 +146,36 @@ export default function RequestDetail() {
     };
 
     const handlePrintPdf = async () => {
-        if (pdfBusy) return;
+        if (pdfBusy || bookingRequest?.status !== "approved") return;
+        const win = window.open("", "_blank");
         setPdfBusy(true);
         try {
             const blob = await buildPdfBlob();
             const url = URL.createObjectURL(blob);
-            const iframe = document.createElement("iframe");
-            iframe.setAttribute("aria-hidden", "true");
-            iframe.style.position = "fixed";
-            iframe.style.right = "0";
-            iframe.style.bottom = "0";
-            iframe.style.width = "1px";
-            iframe.style.height = "1px";
-            iframe.style.opacity = "0";
-            iframe.style.border = "none";
-            iframe.onload = () => {
-                setTimeout(() => {
-                    try {
-                        iframe.contentWindow.focus();
-                        iframe.contentWindow.print();
-                    } catch {
-                        showError(
-                            'Could not open the print dialog. Use "Download PDF" instead.',
-                        );
-                    }
+            if (win) {
+                win.location.href = url;
+                win.onload = () => {
                     setTimeout(() => {
-                        iframe.remove();
-                        URL.revokeObjectURL(url);
-                    }, 60000);
-                }, 250);
-            };
-            iframe.src = url;
-            document.body.appendChild(iframe);
+                        try {
+                            win.focus();
+                            win.print();
+                        } catch {
+                            // User can print directly from the opened PDF tab.
+                        }
+                    }, 300);
+                };
+            } else {
+                const a = document.createElement("a");
+                a.href = url;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+            }
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
         } catch (err) {
+            if (win) win.close();
             console.error(err);
             showError("Failed to load the PDF for printing.");
         } finally {
@@ -171,6 +190,7 @@ export default function RequestDetail() {
             rejected: "danger",
             cancelled: "secondary",
             completed: "info",
+            expired: "dark",
         };
         return variants[status] || "secondary";
     };
@@ -218,7 +238,8 @@ export default function RequestDetail() {
                 title={`Request ${bookingRequest.request_number} - Master Timetable`}
             />
 
-            <FlashAlert />
+            <FlashAlert message={props.flash?.success} />
+            <FlashAlert message={props.flash?.error} variant="danger" />
 
             <Card className="mb-3">
                 <Card.Body>
@@ -239,31 +260,35 @@ export default function RequestDetail() {
                             </small>
                         </div>
                         <div className="d-flex flex-wrap gap-2">
-                            <Button
-                                size="sm"
-                                variant="outline-primary"
-                                onClick={handleDownloadPdf}
-                                disabled={pdfBusy}
-                            >
-                                {pdfBusy ? (
-                                    <Spinner
-                                        animation="border"
+                            {bookingRequest.status === "approved" && (
+                                <>
+                                    <Button
                                         size="sm"
-                                        className="me-1"
-                                    />
-                                ) : (
-                                    <i className="bi bi-file-earmark-arrow-down me-1"></i>
-                                )}
-                                Download PDF
-                            </Button>
-                            <Button
-                                size="sm"
-                                variant="outline-secondary"
-                                onClick={handlePrintPdf}
-                                disabled={pdfBusy}
-                            >
-                                <i className="bi bi-printer me-1"></i>Print
-                            </Button>
+                                        variant="outline-primary"
+                                        onClick={handleDownloadPdf}
+                                        disabled={pdfBusy}
+                                    >
+                                        {pdfBusy ? (
+                                            <Spinner
+                                                animation="border"
+                                                size="sm"
+                                                className="me-1"
+                                            />
+                                        ) : (
+                                            <i className="bi bi-file-earmark-arrow-down me-1"></i>
+                                        )}
+                                        Download PDF
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="outline-secondary"
+                                        onClick={handlePrintPdf}
+                                        disabled={pdfBusy}
+                                    >
+                                        <i className="bi bi-printer me-1"></i>Print
+                                    </Button>
+                                </>
+                            )}
                             <Button
                                 size="sm"
                                 variant="outline-secondary"
@@ -397,7 +422,7 @@ export default function RequestDetail() {
                                             : null;
                                         const timeStr =
                                             start && end
-                                                ? `${start.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} - ${end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                                ? `${formatDateToTime12(start)} - ${formatDateToTime12(end)}`
                                                 : "-";
 
                                         return (
@@ -482,15 +507,46 @@ export default function RequestDetail() {
                                             <i className="bi bi-x-circle me-1"></i>
                                             Cancel Booking
                                         </Button>
-                                        <Button
-                                            variant="danger"
-                                            onClick={handleDelete}
-                                        >
-                                            <i className="bi bi-trash me-1"></i>
-                                            Delete Booking
-                                        </Button>
+                                        {isAdminOnly && (
+                                            <Button
+                                                variant="danger"
+                                                onClick={handleDelete}
+                                            >
+                                                <i className="bi bi-trash me-1"></i>
+                                                Delete Booking
+                                            </Button>
+                                        )}
                                     </div>
-                                ) : bookingRequest.status === "cancelled" ? (
+                                ) : bookingRequest.status === "approved" &&
+                                  isAdmin ? (
+                                    <>
+                                        <Form.Group className="mb-3">
+                                            <Form.Label className="small fw-semibold">
+                                                Completion Remarks (optional)
+                                            </Form.Label>
+                                            <Form.Control
+                                                as="textarea"
+                                                rows={3}
+                                                value={remarks}
+                                                onChange={(e) =>
+                                                    setRemarks(e.target.value)
+                                                }
+                                                placeholder="Optional remarks..."
+                                            />
+                                        </Form.Group>
+                                        <div className="d-grid gap-2">
+                                            <Button
+                                                variant="info"
+                                                onClick={handleComplete}
+                                            >
+                                                <i className="bi bi-check2-all me-1"></i>
+                                                Release &amp; Complete
+                                            </Button>
+                                        </div>
+                                    </>
+                                ) : ["cancelled", "expired"].includes(
+                                        bookingRequest.status,
+                                    ) && isAdminOnly ? (
                                     <div className="d-grid">
                                         <Button
                                             variant="danger"

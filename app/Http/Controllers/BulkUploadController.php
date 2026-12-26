@@ -17,6 +17,7 @@ use Inertia\Inertia;
 class BulkUploadController extends Controller
 {
     private const ENTITIES = ['departments', 'employees', 'classes', 'subjects', 'timetable'];
+    private const MAX_ROWS = 2000;
 
     private array $departmentCache = [];
     private array $classCache = [];
@@ -89,15 +90,21 @@ class BulkUploadController extends Controller
         DB::beginTransaction();
         try {
             $line = 1;
+            $processed = 0;
             $headerCount = count($header);
             while (($row = fgetcsv($handle, 0, $delimiter)) !== false) {
                 $line++;
+                if ($processed >= self::MAX_ROWS) {
+                    $errors[] = 'Stopped at row limit (' . self::MAX_ROWS . ' rows per upload). Split larger files into smaller batches.';
+                    break;
+                }
                 $row = array_map(fn ($v) => trim((string) ($v ?? '')), $row);
 
                 // Skip completely blank lines
                 if (count(array_filter($row, fn ($v) => $v !== '')) === 0) {
                     continue;
                 }
+                $processed++;
 
                 if (count($row) < $headerCount) {
                     $row = array_pad($row, $headerCount, '');
@@ -293,7 +300,7 @@ class BulkUploadController extends Controller
         $dept = $this->resolveDepartment($record['department']);
 
         $role = trim((string) ($record['role'] ?? '')) ?: 'staff';
-        if (!array_key_exists($role, Employee::ROLE_LEVELS)) {
+        if (!array_key_exists($role, Employee::allRoleLevels())) {
             throw new \DomainException("Invalid role '{$role}'.");
         }
 
@@ -443,6 +450,10 @@ class BulkUploadController extends Controller
 
         $semester = trim((string) ($record['semester'] ?? '')) ?: setting('academic_semester', 'Odd');
         $slotKey = $class->id . '|' . $day . '|' . $period . '|' . $semester;
+
+        if ($skipDuplicates && isset($this->slotExistsCache[$slotKey])) {
+            return 'skipped';
+        }
 
         $existing = TimetableSlot::where('class_id', $class->id)
             ->where('day_of_week', $day)

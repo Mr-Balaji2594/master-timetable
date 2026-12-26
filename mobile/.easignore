@@ -1,0 +1,14 @@
+node_modules
+.expo
+.expo-shared
+dist
+web-build
+*.log
+*.md
+.claude
+.env
+.env.*
+!.env.example
+src/screens
+App.tsx
+index.ts

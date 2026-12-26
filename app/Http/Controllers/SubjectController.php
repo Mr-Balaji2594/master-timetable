@@ -24,8 +24,8 @@ class SubjectController extends Controller
                 'lecture_hours_per_week', 'year', 'sem', 'sem_mode', 'is_common',
             ])
             ->with('department:id,name')
-            ->forActiveSemester()
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
+            ->when(!$user->isAdmin(), fn($q) => $q->forActiveSemester())
+            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->whereIn('department_id', $user->managedDepartmentIds()))
             ->orderBy('name')
             ->get()
             ->map(fn($s) => [
@@ -84,7 +84,7 @@ class SubjectController extends Controller
         }
 
         $user = Auth::user();
-        if ($user->isHOD()) {
+        if ($user->isHOD() && ! $user->managesDepartment(isset($data['department_id']) ? (int) $data['department_id'] : null)) {
             $data['department_id'] = $user->department_id;
         }
 
@@ -112,7 +112,7 @@ class SubjectController extends Controller
         }
 
         $user = Auth::user();
-        if ($user->isHOD() && $subject->department_id !== $user->department_id) {
+        if ($user->isHOD() && ! $user->managesDepartment($subject->department_id !== null ? (int) $subject->department_id : null)) {
             return redirect()->back()->with('error', 'You can only update subjects in your own department');
         }
 

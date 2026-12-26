@@ -88,9 +88,14 @@ class BookingRequest extends Model
         return $this->status === 'completed';
     }
 
+    public function isExpired(): bool
+    {
+        return $this->status === 'expired';
+    }
+
     public function canBeCancelledBy($user): bool
     {
-        return $user->id === $this->employee_id || $user->isAdmin() || $user->isSuperAdmin();
+        return $user->id === $this->employee_id || $user->isAdmin() || $user->isOfficeAdmin();
     }
 
     protected static function booted(): void
@@ -118,6 +123,6 @@ class BookingRequest extends Model
 
     public function canBeApprovedBy($user): bool
     {
-        return $user->isAdmin() || $user->isSuperAdmin();
+        return $user->isAdmin() || $user->isOfficeAdmin();
     }
 }

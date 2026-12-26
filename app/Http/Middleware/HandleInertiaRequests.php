@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\AbacService;
 use App\Services\SettingsService;
 use App\Services\UserAlertService;
 use Illuminate\Http\Request;
@@ -26,8 +27,14 @@ class HandleInertiaRequests extends Middleware
             ...parent::share($request),
             'auth' => [
                 'user' => $request->user()
-                    ? $request->user()->only(['id', 'emp_id', 'name', 'role', 'department_id', 'is_active', 'must_change_password', 'photo_path'])
+                    ? array_merge(
+                        $request->user()->only(['id', 'emp_id', 'name', 'role', 'department_id', 'is_active', 'must_change_password', 'photo_path']),
+                        ['managed_department_ids' => $request->user()->managedDepartmentIds()]
+                    )
                     : null,
+                'permissions' => fn () => $request->user()
+                    ? AbacService::permissionsFor($request->user())
+                    : [],
             ],
             'settings' => fn () => app(SettingsService::class)->frontend(),
             'flash' => [
@@ -38,6 +45,9 @@ class HandleInertiaRequests extends Middleware
             'loginAlerts' => fn () => ($request->user() && $request->session()->get('show_login_alerts'))
                 ? app(UserAlertService::class)->forUser($request->user())
                 : [],
+            'unreadNotificationsCount' => fn () => $request->user()
+                ? \App\Services\NotificationService::unreadCount((int) $request->user()->id)
+                : 0,
         ];
     }
 

@@ -5,7 +5,11 @@ import Select2 from "../../Components/Select2";
 import GuestLayout from "../../Layouts/Guest";
 
 export default function Login({ departments }) {
-    const { flash } = usePage().props;
+    const { flash, settings } = usePage().props;
+    const maintenanceEnabled = Boolean(settings?.maintenance_mode_enabled);
+    const maintenanceMessage =
+        settings?.maintenance_mode_message ||
+        "System is currently under maintenance. Please try again later.";
     const { data, setData, post, processing, errors } = useForm({
         emp_id: "",
         department_id: "",
@@ -43,13 +47,27 @@ export default function Login({ departments }) {
                     <p className="login-subtitle">Sign in to your account</p>
                 </div>
 
+                {maintenanceEnabled && (
+                    <Alert
+                        variant="warning"
+                        className="d-flex align-items-start gap-2 py-2 px-3"
+                        style={{ fontSize: "14px", borderRadius: "10px" }}
+                    >
+                        <i className="bi bi-tools fs-5 shrink-0 mt-1"></i>
+                        <div>
+                            <div className="fw-semibold mb-1">Maintenance Notice</div>
+                            <div>{maintenanceMessage}</div>
+                        </div>
+                    </Alert>
+                )}
+
                 {flash?.success && (
                     <Alert
                         variant="success"
                         className="d-flex align-items-start gap-2 py-2 px-3"
                         style={{ fontSize: "14px", borderRadius: "10px" }}
                     >
-                        <i className="bi bi-check-circle-fill fs-5 flex-shrink-0 mt-1"></i>
+                        <i className="bi bi-check-circle-fill fs-5 shrink-0 mt-1"></i>
                         <div>{flash.success.message || flash.success}</div>
                     </Alert>
                 )}
@@ -60,7 +78,7 @@ export default function Login({ departments }) {
                         className="d-flex align-items-start gap-2 py-2 px-3"
                         style={{ fontSize: "14px", borderRadius: "10px" }}
                     >
-                        <i className="bi bi-shield-exclamation fs-5 flex-shrink-0 mt-1"></i>
+                        <i className="bi bi-shield-exclamation fs-5 shrink-0 mt-1"></i>
                         <div>{flash.error.message || flash.error}</div>
                     </Alert>
                 )}
@@ -78,7 +96,7 @@ export default function Login({ departments }) {
                         style={{ fontSize: "14px", borderRadius: "10px" }}
                     >
                         <i
-                            className={`bi ${isDeactivated ? "bi-person-slash" : isLocked ? "bi-shield-lock" : "bi-exclamation-circle"} fs-5 flex-shrink-0 mt-1`}
+                            className={`bi ${isDeactivated ? "bi-person-slash" : isLocked ? "bi-shield-lock" : "bi-exclamation-circle"} fs-5 shrink-0 mt-1`}
                         ></i>
                         <div>
                             {isDeactivated && (
@@ -196,6 +214,15 @@ export default function Login({ departments }) {
                         </div>
                     </Form.Group>
 
+                    <Form.Group className="mb-3" controlId="login-remember">
+                        <Form.Check
+                            type="checkbox"
+                            label="Remember me"
+                            checked={Boolean(data.remember)}
+                            onChange={(e) => setData("remember", e.target.checked)}
+                        />
+                    </Form.Group>
+
                     <Button
                         type="submit"
                         variant="primary"
@@ -220,14 +247,7 @@ export default function Login({ departments }) {
                 </Form>
 
                 <div className="login-footer">
-                    <p>
-                        Master Timetable — College Timetable Management System
-                    </p>
-                    <p className="login-security">
-                        <i className="bi bi-shield-lock me-1"></i>
-                        Protected access — accounts lock after 5 failed
-                        attempts.
-                    </p>
+                    <p>Master Timetable</p>
                 </div>
             </div>
         </GuestLayout>

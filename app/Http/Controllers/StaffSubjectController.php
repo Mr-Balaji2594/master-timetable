@@ -22,14 +22,20 @@ class StaffSubjectController extends Controller
         $user = Auth::user();
 
         $isFullAccess = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+        $managedDeptIds = $user->managedDepartmentIds();
 
         $employees = Employee::where('is_active', true)
-            ->when(!$isFullAccess, fn($q) => $q->where('department_id', $user->department_id))
+            ->when(!$isFullAccess, fn($q) => $q->whereIn('department_id', $managedDeptIds))
             ->orderBy('name')
             ->get(['id', 'emp_id', 'name', 'department_id']);
 
         $assignments = EmployeeSubject::select(['id', 'employee_id', 'subject_id', 'semester'])
-            ->with(['employee:id,emp_id,name,department_id', 'employee.department:id,name', 'subject:id,name,code'])
+            ->with([
+                'employee:id,emp_id,name,department_id',
+                'employee.department:id,name',
+                'subject:id,name,code,department_id',
+                'subject.department:id,name',
+            ])
             ->forActiveSemester()
             ->when(!$isFullAccess, fn($q) => $q->whereIn('employee_id', $employees->pluck('id')))
             ->orderBy('employee_id')
@@ -40,12 +46,17 @@ class StaffSubjectController extends Controller
                 'subject_id' => $a->subject_id,
                 'semester' => $a->semester,
                 'employee' => $a->employee ? ['id' => $a->employee->id, 'emp_id' => $a->employee->emp_id, 'name' => $a->employee->name, 'department' => $a->employee->department?->name] : null,
-                'subject' => $a->subject ? ['id' => $a->subject->id, 'name' => $a->subject->name, 'code' => $a->subject->code] : null,
+                'subject' => $a->subject ? [
+                    'id' => $a->subject->id,
+                    'name' => $a->subject->name,
+                    'code' => $a->subject->code,
+                    'department' => $a->subject->department ? ['id' => $a->subject->department->id, 'name' => $a->subject->department->name] : null,
+                ] : null,
             ]);
 
         $subjects = Subject::with('department:id,name')
             ->forActiveSemester()
-            ->when(!$isFullAccess && !$user->isHOD(), fn($q) => $q->where('department_id', $user->department_id))
+            ->when(!$isFullAccess && !$user->isHOD(), fn($q) => $q->whereIn('department_id', $managedDeptIds))
             ->orderBy('department_id')
             ->orderBy('name')
             ->get(['id', 'name', 'code', 'department_id']);
@@ -75,7 +86,7 @@ class StaffSubjectController extends Controller
 
         if ($user->isHOD()) {
             $employee = Employee::find($data['employee_id']);
-            if ($employee === null || (int) $employee->department_id !== (int) $user->department_id) {
+            if ($employee === null || ! $user->managesDepartment($employee->department_id !== null ? (int) $employee->department_id : null)) {
                 abort(403, 'You can only assign subjects to staff in your department.');
             }
         }
@@ -123,7 +134,7 @@ class StaffSubjectController extends Controller
         }
 
         if ($user->isHOD()
-            && (int) $staffSubject->employee?->department_id !== (int) $user->department_id) {
+            && ! $user->managesDepartment($staffSubject->employee?->department_id !== null ? (int) $staffSubject->employee->department_id : null)) {
             abort(403, 'You can only remove subjects from staff in your department.');
         }
 

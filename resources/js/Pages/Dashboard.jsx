@@ -23,19 +23,6 @@ const staffStatStyles = [
 const qa = (href, icon, label) => ({ href, icon, label })
 
 const quickAccessByRole = {
-    super_admin: [
-        qa('/departments', 'building', 'Departments'),
-        qa('/employees', 'people', 'Staff'),
-        qa('/classes', 'mortarboard', 'Classes'),
-        qa('/subjects', 'book', 'Subjects'),
-        qa('/bulk-upload', 'upload', 'Bulk Upload'),
-        qa('/timetable', 'calendar-week', 'Timetable'),
-        qa('/leave', 'file-text', 'Leave'),
-        qa('/lesson-plans', 'journal-text', 'Lesson Plan'),
-        qa('/audit-log', 'clock-history', 'Audit Log'),
-        qa('/login-attempts', 'shield-lock', 'Login Attempts'),
-        qa('/workload', 'bar-chart', 'Workload'),
-    ],
     admin: [
         qa('/departments', 'building', 'Departments'),
         qa('/employees', 'people', 'Staff'),
@@ -113,8 +100,9 @@ function formatToday() {
 
 function WelcomeHero({ user, heroStats, deptName }) {
     const roleLabel = user?.role?.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-    const userInitial = user?.name ? user.name.charAt(0).toUpperCase() : '?'
-    const firstName = user?.name?.split(' ')[0] || 'there'
+    const cleanName = (user?.name || '').replace(/^(dr|prof|mr|mrs|ms)\.?\s+/i, '').trim()
+    const userInitial = cleanName ? cleanName.charAt(0).toUpperCase() : (user?.name ? user.name.charAt(0).toUpperCase() : '?')
+    const displayName = user?.name?.trim() || 'there'
 
     return (
         <div className="welcome-hero mb-4">
@@ -127,7 +115,7 @@ function WelcomeHero({ user, heroStats, deptName }) {
                         <i className="bi bi-calendar3 me-2"></i>{formatToday()}
                     </div>
                     <h2 className="welcome-greeting">
-                        {getGreeting()}, {firstName}!
+                        {getGreeting()}, {displayName}!
                     </h2>
                     <p className="welcome-subtitle">
                         Welcome back to your <span className="welcome-role-chip"><i className="bi bi-shield-check me-1"></i>{roleLabel}</span> workspace.

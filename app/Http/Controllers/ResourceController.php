@@ -6,6 +6,7 @@ use App\Models\Resource;
 use App\Models\ResourceUnit;
 use App\Models\AcademicCalendar;
 use App\Models\BookingRequest;
+use App\Services\ResourceBookingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
@@ -20,11 +21,13 @@ class ResourceController extends Controller
     {
         $user = Auth::user();
 
+        ResourceBookingService::releaseExpiredBookings();
+
         $resources = Resource::select(['id', 'name', 'resource_type', 'description', 'is_active', 'quantity'])
             ->with(['units' => function ($query) {
                 $query->select('id', 'resource_id', 'unit_number', 'status');
             }])->when(
-                !$user->isAdmin() && !$user->isSuperAdmin(),
+                !$user->isAdmin(),
                 fn($q) => $q->where('is_active', true)
             )->orderBy('name')->get();
 
@@ -86,6 +89,7 @@ class ResourceController extends Controller
      */
     public function manage()
     {
+        ResourceBookingService::releaseExpiredBookings();
         $resources = Resource::with(['units' => function ($query) {
             $query->select('id', 'resource_id', 'unit_number', 'status');
         }])->orderBy('resource_type')->orderBy('name')->get();

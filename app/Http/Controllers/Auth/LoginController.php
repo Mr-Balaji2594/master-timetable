@@ -46,6 +46,14 @@ class LoginController extends Controller
             ]);
         }
 
+        if (setting('maintenance_mode_enabled', false) && ! $employee?->isAdmin()) {
+            $msg = (string) setting('maintenance_mode_message', 'System is currently under maintenance. Please try again later.');
+            audit_log('login_blocked_maintenance', "Blocked login during maintenance for employee {$credentials['emp_id']}");
+            return back()->withErrors([
+                'emp_id' => $msg !== '' ? $msg : 'System is currently under maintenance. Please try again later.',
+            ]);
+        }
+
         // Rate-limit check only applies to active (or unknown) accounts
         if (!check_login_attempts($credentials['emp_id'])) {
             $minutes = (int) ceil(login_lockout_remaining_seconds($credentials['emp_id']) / 60);
@@ -70,6 +78,18 @@ class LoginController extends Controller
                 return back()->withErrors([
                     'emp_id' => 'Your account has been deactivated. Please contact the administrator.',
                 ]);
+            }
+
+            if (setting('totp_enabled', false) && Auth::user()->hasTotpConfigured()) {
+                $authenticatedUser = Auth::user();
+                Auth::logout();
+                $request->session()->regenerate(true);
+                $request->session()->put('totp_pending_user_id', $authenticatedUser->id);
+                $request->session()->put('totp_pending_remember', $request->boolean('remember'));
+                $request->session()->put('totp_pending_at', now()->timestamp);
+                $request->session()->forget('totp_failed_attempts');
+
+                return redirect()->route('totp.challenge');
             }
 
             $request->session()->regenerate();

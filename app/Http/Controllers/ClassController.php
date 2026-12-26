@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Department;
 use App\Models\SchoolClass;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -20,24 +20,31 @@ class ClassController extends Controller
         $user = Auth::user();
         SchoolClass::syncBatchPromotionsIfNeeded();
 
-        $classes = SchoolClass::select(['id', 'name', 'department_id', 'program_type', 'batch_year', 'year', 'block', 'floor'])
-            ->with('department:id,name')
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
-            ->orderByRaw("(name REGEXP '^[0-9]+$') DESC, CAST(name AS UNSIGNED) ASC, name ASC")
-            ->get()
+        $classes = SchoolClass::query()
+            ->leftJoin('departments as dept', 'dept.id', '=', 'classes.department_id')
+            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('classes.department_id', $user->department_id))
+            ->orderByRaw("(classes.name REGEXP '^[0-9]+$') DESC, CAST(classes.name AS UNSIGNED) ASC, classes.name ASC")
+            ->toBase()
+            ->get([
+                'classes.id', 'classes.name', 'classes.department_id', 'classes.program_type',
+                'classes.batch_year', 'classes.year', 'classes.block', 'classes.floor',
+                'dept.name as dept_name',
+            ])
             ->map(fn($c) => [
-                'id' => $c->id,
+                'id' => (int) $c->id,
                 'name' => $c->name,
-                'department_id' => $c->department_id,
+                'department_id' => $c->department_id !== null ? (int) $c->department_id : null,
                 'program_type' => $c->program_type,
                 'batch_year' => $c->batch_year,
                 'year' => $c->year,
                 'block' => $c->block,
                 'floor' => $c->floor,
-                'department' => $c->department ? ['id' => $c->department->id, 'name' => $c->department->name] : null,
+                'department' => $c->dept_name !== null ? ['id' => (int) $c->department_id, 'name' => $c->dept_name] : null,
             ]);
 
-        $departments = Department::orderBy('name')->get(['id', 'name']);
+        $departments = collect(ReferenceCache::departments())
+            ->map(fn($d) => ['id' => $d['id'], 'name' => $d['name']])
+            ->values();
 
         return Inertia::render('Classes/Index', [
             'classes' => $classes,

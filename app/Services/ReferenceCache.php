@@ -14,30 +14,34 @@ use Illuminate\Support\Facades\Cache;
  */
 class ReferenceCache
 {
-    public const KEY_DEPARTMENTS = 'ref.departments.v1';
+    public const KEY_DEPARTMENTS = 'ref.departments.v2';
 
     public const KEY_CLASSES = 'ref.classes.v1';
 
-    public const KEY_SUBJECTS = 'ref.subjects.v1';
+    public const KEY_SUBJECTS = 'ref.subjects.v2';
 
-    public const KEY_ACTIVE_EMPLOYEES = 'ref.active_employees.v1';
+    public const KEY_ACTIVE_EMPLOYEES = 'ref.active_employees.v2';
 
-    private const TTL_SECONDS = 3600;
+    private const TTL_DEPARTMENTS = 43200; // 12 hours
+    private const TTL_CLASSES = 43200;     // 12 hours
+    private const TTL_SUBJECTS = 21600;    // 6 hours
+    private const TTL_EMPLOYEES = 7200;    // 2 hours
 
     /**
-     * @return list<array{id: int, name: string, code: ?string}>
+     * @return list<array{id: int, name: string, code: ?string, hod_id: ?int}>
      */
     public static function departments(): array
     {
-        return Cache::remember(self::KEY_DEPARTMENTS, self::TTL_SECONDS, function () {
+        return Cache::remember(self::KEY_DEPARTMENTS, self::TTL_DEPARTMENTS, function () {
             return Department::query()
                 ->toBase()
                 ->orderBy('name')
-                ->get(['id', 'name', 'code'])
+                ->get(['id', 'name', 'code', 'hod_id'])
                 ->map(fn ($d) => [
                     'id' => (int) $d->id,
                     'name' => $d->name,
                     'code' => $d->code,
+                    'hod_id' => $d->hod_id !== null ? (int) $d->hod_id : null,
                 ])
                 ->all();
         });
@@ -48,7 +52,7 @@ class ReferenceCache
      */
     public static function classes(): array
     {
-        return Cache::remember(self::KEY_CLASSES, self::TTL_SECONDS, function () {
+        return Cache::remember(self::KEY_CLASSES, self::TTL_CLASSES, function () {
             return SchoolClass::query()
                 ->leftJoin('departments', 'departments.id', '=', 'classes.department_id')
                 ->orderBy('classes.name')
@@ -81,7 +85,7 @@ class ReferenceCache
      */
     public static function subjects(): array
     {
-        return Cache::remember(self::KEY_SUBJECTS, self::TTL_SECONDS, function () {
+        return Cache::remember(self::KEY_SUBJECTS, self::TTL_SUBJECTS, function () {
             return Subject::query()
                 ->leftJoin('departments', 'departments.id', '=', 'subjects.department_id')
                 ->orderBy('subjects.name')
@@ -91,6 +95,7 @@ class ReferenceCache
                     'subjects.name',
                     'subjects.code',
                     'subjects.department_id',
+                    'subjects.year',
                     'subjects.sem_mode',
                     'subjects.is_common',
                     'departments.name as dept_name',
@@ -101,6 +106,7 @@ class ReferenceCache
                     'name' => $s->name,
                     'code' => $s->code,
                     'department_id' => $s->department_id !== null ? (int) $s->department_id : null,
+                    'year' => $s->year,
                     'sem_mode' => $s->sem_mode,
                     'is_common' => (bool) $s->is_common,
                     'department' => $s->department_id !== null ? [
@@ -118,7 +124,7 @@ class ReferenceCache
      */
     public static function activeEmployees(): array
     {
-        return Cache::remember(self::KEY_ACTIVE_EMPLOYEES, self::TTL_SECONDS, function () {
+        return Cache::remember(self::KEY_ACTIVE_EMPLOYEES, self::TTL_EMPLOYEES, function () {
             return Employee::query()
                 ->leftJoin('departments', 'departments.id', '=', 'employees.department_id')
                 ->where('employees.is_active', true)
@@ -128,6 +134,7 @@ class ReferenceCache
                     'employees.id',
                     'employees.emp_id',
                     'employees.name',
+                    'employees.role',
                     'employees.designation',
                     'employees.department_id',
                     'departments.name as dept_name',
@@ -137,6 +144,7 @@ class ReferenceCache
                     'id' => (int) $e->id,
                     'emp_id' => $e->emp_id,
                     'name' => $e->name,
+                    'role' => $e->role,
                     'designation' => $e->designation,
                     'department_id' => $e->department_id !== null ? (int) $e->department_id : null,
                     'department' => $e->department_id !== null ? [
@@ -154,6 +162,8 @@ class ReferenceCache
         foreach ($keys as $key) {
             Cache::forget($key);
         }
+        TimetableCacheService::invalidate();
+        DashboardCacheService::invalidate();
     }
 
     public static function flushAll(): void

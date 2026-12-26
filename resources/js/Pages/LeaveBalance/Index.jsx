@@ -1,5 +1,5 @@
-import { Head, usePage, router } from '@inertiajs/react'
-import { Card, Button, Modal, Form, Row, Col, ProgressBar } from 'react-bootstrap'
+import { Head, usePage, router, Link } from '@inertiajs/react'
+import { Card, Button, Modal, Form, Row, Col, ProgressBar, Badge } from 'react-bootstrap'
 import { useState, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -30,13 +30,40 @@ const leaveSchema = z.object(Object.fromEntries(leaveTypes.flatMap(lt => (
 ))))
 
 export default function Index({ employees }) {
-    const { flash } = usePage().props
+    const { auth, flash } = usePage().props
+    const canEdit = auth?.user?.role === 'admin'
     const [show, setShow] = useState(false)
     const [edit, setEdit] = useState(null)
+    const [filterMode, setFilterMode] = useState('all')
 
     const { control, handleSubmit, reset, setError, formState: { errors } } = useForm({
         resolver: zodResolver(leaveSchema), defaultValues: leaveDefaults
     })
+
+    const stats = useMemo(() => {
+        const list = employees || []
+        return {
+            total: list.length,
+            casualExhausted: list.filter(e => Number(e.casual_leave_limit ?? 0) - Number(e.casual_leave_availed ?? 0) <= 0).length,
+            medicalExhausted: list.filter(e => Number(e.medical_leave_limit ?? 0) - Number(e.medical_leave_availed ?? 0) <= 0).length,
+            hasLp: list.filter(e => Number(e.loss_of_pay_availed ?? 0) > 0).length,
+            totalLpDays: list.reduce((sum, e) => sum + Number(e.loss_of_pay_availed ?? 0), 0),
+        }
+    }, [employees])
+
+    const filteredEmployees = useMemo(() => {
+        const list = employees || []
+        if (filterMode === 'casual_exhausted') {
+            return list.filter(e => Number(e.casual_leave_limit ?? 0) - Number(e.casual_leave_availed ?? 0) <= 0)
+        }
+        if (filterMode === 'medical_exhausted') {
+            return list.filter(e => Number(e.medical_leave_limit ?? 0) - Number(e.medical_leave_availed ?? 0) <= 0)
+        }
+        if (filterMode === 'has_lp') {
+            return list.filter(e => Number(e.loss_of_pay_availed ?? 0) > 0)
+        }
+        return list
+    }, [employees, filterMode])
 
     const openEdit = (emp) => { reset(emp); setEdit(emp); setShow(true) }
     const submit = handleSubmit((formData) => {
@@ -53,55 +80,147 @@ export default function Index({ employees }) {
         <AuthenticatedLayout>
             <Head title="Leave Balance - Master Timetable" />
             <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">Leave Balances</h5>
-                        <Button variant="outline-danger" onClick={resetAll}><i className="bi bi-arrow-counterclockwise me-1"></i>Reset All</Button>
+                    <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <div>
+                            <h5 className="mb-1">Leave Balances</h5>
+                            <div className="text-muted small">
+                                Monitor staff leave quotas, remaining balances, and Loss of Pay (LP) usage.
+                            </div>
+                        </div>
+                        {canEdit && (
+                            <div className="d-flex gap-2">
+                                <Link href="/earned-leave" className="btn btn-outline-primary btn-sm d-flex align-items-center">
+                                    <i className="bi bi-calendar-check me-1"></i>Earned Leave
+                                </Link>
+                                <Button size="sm" variant="outline-danger" onClick={resetAll}>
+                                    <i className="bi bi-arrow-counterclockwise me-1"></i>Reset All
+                                </Button>
+                            </div>
+                        )}
                     </div>
-                    <DataTable data={employees} columns={[
-                        { header: 'Employee', accessorKey: 'name', cell: ({ row }) => `${row.original.name} (${row.original.emp_id})` },
+
+                    <Row className="g-2 mb-3">
+                        <Col xs={6} md={3}>
+                            <div
+                                role="button"
+                                onClick={() => setFilterMode('all')}
+                                className={`p-2 rounded border ${filterMode === 'all' ? 'border-primary bg-primary bg-opacity-10' : 'bg-white'}`}
+                            >
+                                <div className="text-muted small">Total Staff</div>
+                                <div className="fs-5 fw-bold">{stats.total}</div>
+                            </div>
+                        </Col>
+                        <Col xs={6} md={3}>
+                            <div
+                                role="button"
+                                onClick={() => setFilterMode('casual_exhausted')}
+                                className={`p-2 rounded border ${filterMode === 'casual_exhausted' ? 'border-warning bg-warning bg-opacity-10' : 'bg-white'}`}
+                            >
+                                <div className="text-muted small">Casual Exhausted (0 left)</div>
+                                <div className="fs-5 fw-bold text-warning">{stats.casualExhausted}</div>
+                            </div>
+                        </Col>
+                        <Col xs={6} md={3}>
+                            <div
+                                role="button"
+                                onClick={() => setFilterMode('medical_exhausted')}
+                                className={`p-2 rounded border ${filterMode === 'medical_exhausted' ? 'border-danger bg-danger bg-opacity-10' : 'bg-white'}`}
+                            >
+                                <div className="text-muted small">Medical Exhausted (0 left)</div>
+                                <div className="fs-5 fw-bold text-danger">{stats.medicalExhausted}</div>
+                            </div>
+                        </Col>
+                        <Col xs={6} md={3}>
+                            <div
+                                role="button"
+                                onClick={() => setFilterMode('has_lp')}
+                                className={`p-2 rounded border ${filterMode === 'has_lp' ? 'border-info bg-info bg-opacity-10' : 'bg-white'}`}
+                            >
+                                <div className="text-muted small">Staff with LP ({stats.totalLpDays} days)</div>
+                                <div className="fs-5 fw-bold text-info">{stats.hasLp}</div>
+                            </div>
+                        </Col>
+                    </Row>
+
+                    <div className="d-flex flex-wrap gap-1 mb-3">
+                        {[
+                            { key: 'all', label: `All (${stats.total})` },
+                            { key: 'casual_exhausted', label: `Casual Exhausted (${stats.casualExhausted})` },
+                            { key: 'medical_exhausted', label: `Medical Exhausted (${stats.medicalExhausted})` },
+                            { key: 'has_lp', label: `Has LP (${stats.hasLp})` },
+                        ].map(tab => (
+                            <Button
+                                key={tab.key}
+                                size="sm"
+                                variant={filterMode === tab.key ? 'primary' : 'outline-secondary'}
+                                onClick={() => setFilterMode(tab.key)}
+                            >
+                                {tab.label}
+                            </Button>
+                        ))}
+                    </div>
+
+                    <DataTable data={filteredEmployees} columns={[
+                        { header: 'Employee', accessorKey: 'name', cell: ({ row }) => (
+                            <div>
+                                <div className="fw-semibold">{row.original.name}</div>
+                                <div className="text-muted small">{row.original.emp_id}</div>
+                            </div>
+                        ) },
                         ...leaveTypes.map(lt => ({
                             header: lt.label,
                             id: lt.key,
                             enableSorting: false,
                             cell: ({ row }) => {
-                                const limit = lt.limitKey ? (row.original[lt.limitKey] || 0) : null
-                                const availed = row.original[lt.availedKey] || 0
+                                const limit = lt.limitKey ? Number(row.original[lt.limitKey] || 0) : null
+                                const availed = Number(row.original[lt.availedKey] || 0)
                                 if (limit === null) {
                                     return (
                                         <div className="text-center">
-                                            <small>{availed}</small>
+                                            <Badge bg={availed > 0 ? 'warning' : 'light'} text={availed > 0 ? 'dark' : 'muted'}>
+                                                {availed}
+                                            </Badge>
                                         </div>
                                     )
                                 }
-                                const pct = limit > 0 ? (availed / limit) * 100 : 0
+                                const remaining = Math.max(0, limit - availed)
+                                const pct = limit > 0 ? Math.min(100, (availed / limit) * 100) : 100
                                 return (
-                                    <div className="text-center">
-                                        <small>{availed} / {limit}</small>
+                                    <div className="text-center" style={{ minWidth: '72px' }}>
+                                        <small className={remaining <= 0 ? 'text-danger fw-semibold' : ''}>
+                                            {availed} / {limit}
+                                        </small>
                                         <ProgressBar now={pct} style={{ height: 4 }}
-                                            variant={pct > 80 ? 'danger' : pct > 60 ? 'warning' : 'success'} />
+                                            variant={remaining <= 0 ? 'danger' : pct > 60 ? 'warning' : 'success'} />
+                                        <div className="text-muted" style={{ fontSize: '10px' }}>
+                                            {remaining.toFixed(1).replace(/\.0$/, '')} left
+                                        </div>
                                     </div>
                                 )
                             },
                         })),
-                        { header: 'Actions', id: 'actions', enableSorting: false, cell: ({ row }) => (
-                            <Button size="sm" variant="outline-primary" onClick={() => openEdit(row.original)}><i className="bi bi-pencil-square"></i></Button>
-                        )},
+                        ...(canEdit ? [{ header: 'Actions', id: 'actions', enableSorting: false, cell: ({ row }) => (
+                            <Button size="sm" variant="outline-primary" onClick={() => openEdit(row.original)} title="Edit leave balance">
+                                <i className="bi bi-pencil-square"></i>
+                            </Button>
+                        )}] : []),
                     ]} searchable />
                 </Card.Body>
             </Card>
 
-            <Modal show={show} onHide={() => setShow(false)}>
+            <Modal show={show} onHide={() => setShow(false)} size="lg">
                 <Modal.Header closeButton><Modal.Title>Edit Leave Balance - {edit?.name}</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
                         <FormErrors />
                         {leaveTypes.map(lt => (
                             <Row key={lt.key} className="mb-2">
-                                {lt.limitKey && <Col><FormField name={lt.limitKey} label={`${lt.label} Limit`} type="number" control={control} errors={errors} /></Col>}
-                                <Col><FormField name={lt.availedKey} label={`${lt.label} Availed`} type="number" control={control} errors={errors} /></Col>
+                                {lt.limitKey && <Col><FormField name={lt.limitKey} label={`${lt.label} Limit`} type="number" step="0.5" control={control} errors={errors} /></Col>}
+                                <Col><FormField name={lt.availedKey} label={`${lt.label} Availed`} type="number" step="0.5" control={control} errors={errors} /></Col>
                             </Row>
                         ))}
                     </Modal.Body>

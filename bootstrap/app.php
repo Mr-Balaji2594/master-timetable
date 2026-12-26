@@ -1,7 +1,10 @@
 <?php
 
+use App\Http\Middleware\CheckRbac;
 use App\Http\Middleware\CheckRole;
 use App\Http\Middleware\EnsureAccountStatus;
+use App\Http\Middleware\EnsureApiAccountStatus;
+use App\Http\Middleware\EnsureModuleEnabled;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Foundation\Application;
@@ -12,6 +15,7 @@ use Illuminate\Http\Request;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
+        api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
     )
@@ -25,6 +29,9 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->alias([
             'role' => CheckRole::class,
+            'rbac' => CheckRbac::class,
+            'module' => EnsureModuleEnabled::class,
+            'api.active' => EnsureApiAccountStatus::class,
             'throttle' => \Illuminate\Routing\Middleware\ThrottleRequests::class,
         ]);
     })

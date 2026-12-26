@@ -11,7 +11,7 @@ class LeaveRequest extends Model
 
     protected $fillable = [
         'employee_id', 'leave_date', 'due_date', 'start_time', 'due_time', 'nature', 'days',
-        'reason', 'status',
+        'reason', 'attachment_path', 'attachment_name', 'status',
         'hod_approved_by', 'hod_approved_at',
         'principal_approved_by', 'principal_approved_at',
     ];

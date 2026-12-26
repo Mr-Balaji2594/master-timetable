@@ -16,7 +16,9 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import FlashAlert from "../../Components/FlashAlert";
 import FormErrors from "../../Components/FormErrors";
+import ActionGroup from "../../Components/ActionGroup";
 import { showConfirmCustom, showError } from "../../Helpers/sweetAlert";
+import { formatTime12 } from "../../Helpers/timeFormat";
 import AuthenticatedLayout from "../../Layouts/Authenticated";
 
 const romanNumerals = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
@@ -97,6 +99,15 @@ const typeMeta = {
     handheld_projector: { label: "Handheld Projector", icon: "projector", bg: "#fce7f3", color: "#db2777" },
 };
 
+const statusMeta = {
+    pending_approval: { bg: "warning", text: "dark", icon: "hourglass-split", label: "Pending Approval" },
+    approved: { bg: "success", text: "white", icon: "check-circle", label: "Approved" },
+    rejected: { bg: "danger", text: "white", icon: "x-circle", label: "Rejected" },
+    cancelled: { bg: "secondary", text: "white", icon: "slash-circle", label: "Cancelled" },
+    completed: { bg: "info", text: "dark", icon: "patch-check", label: "Completed" },
+    expired: { bg: "dark", text: "white", icon: "clock-history", label: "Expired" },
+};
+
 const humanize = (s) =>
     (s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
@@ -144,7 +155,7 @@ export default function ResourceBookingIndex() {
         () =>
             periodSlots.map((s) => ({
                 value: String(s.period),
-                label: `${romanNumerals[s.period - 1] || s.period} (${s.start} - ${s.end})`,
+                label: `${romanNumerals[s.period - 1] || s.period} (${formatTime12(s.start)} - ${formatTime12(s.end)})`,
             })),
         [periodSlots],
     );
@@ -162,10 +173,12 @@ export default function ResourceBookingIndex() {
 
     const isAdmin =
         user?.role === "admin" ||
-        user?.role === "super_admin" ||
         user?.role === "principal";
+    const isAdminOnly =
+        user?.role === "admin" ||
+        user?.role === "office_admin";
     const isHOD = user?.role === "hod";
-    const isStaff = user?.role === "staff";
+    const isStaff = !isAdmin && !isHOD;
     const canSubmit = isHOD || isStaff || isAdmin;
 
     const [showModal, setShowModal] = useState(false);
@@ -174,6 +187,7 @@ export default function ResourceBookingIndex() {
     const [conflictAlert, setConflictAlert] = useState("");
     const [requestSearch, setRequestSearch] = useState("");
     const [requestStatus, setRequestStatus] = useState("");
+    const [resourceTypeFilter, setResourceTypeFilter] = useState("");
 
     const {
         register,
@@ -200,9 +214,22 @@ export default function ResourceBookingIndex() {
 
     const watchResourceType = watch("resource_type");
     const watchDate = watch("date");
+    const watchDay = watch("day");
     const watchPeriod = watch("period");
     const watchPeriodTo = watch("period_to");
     const watchUnitIds = watch("resource_unit_ids");
+
+    const workingDates = useMemo(
+        () => Object.keys(academicDays || {}).sort(),
+        [academicDays],
+    );
+    const hasAcademicCalendar = workingDates.length > 0;
+    const isSelectedDateWorkingDay = !watchDate || !hasAcademicCalendar
+        ? true
+        : Boolean(academicDays?.[watchDate]);
+    const selectedDayLabel = watchDay
+        ? dayOptions.find((d) => String(d.value) === String(watchDay))?.label || `Day ${watchDay}`
+        : "";
 
     const periodToOptions = periodOptions.filter(
         (o) => Number(o.value) > (Number(watchPeriod) || 0),
@@ -230,10 +257,15 @@ export default function ResourceBookingIndex() {
     }, [watchResourceType, resources]);
 
     useEffect(() => {
-        if (!watchDate) return;
-        const dayOrder = academicDays?.[watchDate] ?? dateToDay(watchDate);
+        if (!watchDate) {
+            setValue("day", "", { shouldValidate: false });
+            return;
+        }
+        const dayOrder = academicDays?.[watchDate];
         if (dayOrder) {
             setValue("day", String(dayOrder), { shouldValidate: true });
+        } else {
+            setValue("day", "", { shouldValidate: true });
         }
     }, [watchDate, academicDays, setValue]);
 
@@ -252,7 +284,8 @@ export default function ResourceBookingIndex() {
         setCombinedPeriod(checked);
         if (checked) {
             const nextPeriod = (Number(watchPeriod) || 0) + 1;
-            if (nextPeriod <= 5) {
+            const maxPeriod = periodOptions.length || 6;
+            if (nextPeriod <= maxPeriod) {
                 setValue("period_to", String(nextPeriod), { shouldValidate: true });
             }
         } else {
@@ -263,10 +296,8 @@ export default function ResourceBookingIndex() {
     const openModal = (presetType = "") => {
         const tomorrow = localDateStr(1);
         const nextWorking =
-            Object.keys(academicDays)
-                .sort()
-                .find((d) => d >= tomorrow) || tomorrow;
-        const autoDay = academicDays?.[nextWorking] ?? dateToDay(nextWorking);
+            workingDates.find((d) => d >= tomorrow) || tomorrow;
+        const autoDay = academicDays?.[nextWorking] ? String(academicDays[nextWorking]) : "";
         setEditingRequest(null);
         setConflictAlert("");
         reset({
@@ -292,7 +323,7 @@ export default function ResourceBookingIndex() {
         reset({
             resource_type: req.resource_type || "",
             resource_unit_ids: (req.resource_unit_ids || []).map(Number),
-            day: dateToDay(req.date),
+            day: academicDays?.[req.date] ? String(academicDays[req.date]) : "",
             period: pStart,
             period_to: isCombined ? pEnd : "",
             date: req.date && req.date !== "-" ? req.date : "",
@@ -407,6 +438,7 @@ export default function ResourceBookingIndex() {
             rejected: "danger",
             cancelled: "secondary",
             completed: "info",
+            expired: "dark",
         };
         return variants[status] || "secondary";
     };
@@ -427,10 +459,19 @@ export default function ResourceBookingIndex() {
         }
     };
 
+    const filteredResources = useMemo(() => {
+        if (!resourceTypeFilter) return resources;
+        return resources.filter((r) => r.resource_type === resourceTypeFilter);
+    }, [resources, resourceTypeFilter]);
+
     const filteredRequests = useMemo(() => {
         const q = requestSearch.trim().toLowerCase();
         return myRequests.filter((req) => {
-            if (requestStatus && req.status !== requestStatus) return false;
+            if (requestStatus === "rejected_cancelled") {
+                if (!["rejected", "cancelled"].includes(req.status)) return false;
+            } else if (requestStatus && req.status !== requestStatus) {
+                return false;
+            }
             if (q) {
                 const hay = `${req.request_number || ""} ${req.purpose || ""} ${req.resources || ""}`.toLowerCase();
                 return hay.includes(q);
@@ -448,93 +489,271 @@ export default function ResourceBookingIndex() {
             sum + (r.units?.filter((u) => u.status === "available").length || 0),
         0,
     );
-    const activeResources = resources.filter((r) => r.is_active).length;
     const pendingRequests = myRequests.filter(
         (r) => r.status === "pending_approval",
     ).length;
+    const approvedRequests = myRequests.filter(
+        (r) => r.status === "approved",
+    ).length;
+    const completedRequests = myRequests.filter(
+        (r) => r.status === "completed",
+    ).length;
+    const rejectedCancelledRequests = myRequests.filter((r) =>
+        ["rejected", "cancelled"].includes(r.status),
+    ).length;
 
-    const stats = [
+    const kpiCards = [
         {
-            label: "Campus Resources",
-            value: resources.length,
-            icon: "building",
+            label: "Total Requests",
+            filterValue: "",
+            value: myRequests.length,
+            icon: "journal-text",
             bg: "#ede9fe",
             color: "#7c3aed",
+            sub: `${resources.length} campus resources`,
         },
         {
-            label: "Total Units",
-            value: totalUnits,
-            icon: "grid-3x3-gap",
-            bg: "#dbeafe",
-            color: "#2563eb",
+            label: "Pending",
+            filterValue: "pending_approval",
+            value: pendingRequests,
+            icon: "hourglass-split",
+            bg: "#fef3c7",
+            color: "#d97706",
+            sub: "Awaiting review",
         },
         {
-            label: "Units Available",
-            value: availableUnitsCount,
+            label: "Approved",
+            filterValue: "approved",
+            value: approvedRequests,
             icon: "check2-circle",
             bg: "#d1fae5",
             color: "#059669",
+            sub: "Confirmed bookings",
         },
         {
-            label: "My Requests",
-            value: myRequests.length,
-            icon: "journal-text",
-            bg: "#fef3c7",
-            color: "#d97706",
-            sub:
-                pendingRequests > 0
-                    ? `${pendingRequests} pending approval`
-                    : "None pending",
+            label: "Completed",
+            filterValue: "completed",
+            value: completedRequests,
+            icon: "patch-check",
+            bg: "#cffafe",
+            color: "#0891b2",
+            sub: `${availableUnitsCount}/${totalUnits} units free`,
+        },
+        {
+            label: "Rejected / Cancelled",
+            filterValue: "rejected_cancelled",
+            value: rejectedCancelledRequests,
+            icon: "x-octagon",
+            bg: "#fee2e2",
+            color: "#dc2626",
+            sub: "Closed requests",
         },
     ];
+
+    const statusFilterPills = [
+        { value: "", label: "All", count: myRequests.length },
+        { value: "pending_approval", label: "Pending", count: pendingRequests },
+        { value: "approved", label: "Approved", count: approvedRequests },
+        { value: "completed", label: "Completed", count: completedRequests },
+        {
+            value: "rejected",
+            label: "Rejected",
+            count: myRequests.filter((r) => r.status === "rejected").length,
+        },
+        {
+            value: "cancelled",
+            label: "Cancelled",
+            count: myRequests.filter((r) => r.status === "cancelled").length,
+        },
+        {
+            value: "expired",
+            label: "Expired",
+            count: myRequests.filter((r) => r.status === "expired").length,
+        },
+    ];
+
+    const hasRequestFilters = Boolean(requestSearch || requestStatus);
 
     return (
         <AuthenticatedLayout>
             <Head title="Resource Booking - Master Timetable" />
 
-            <FlashAlert />
+            <FlashAlert message={props.flash?.success} />
+            <FlashAlert message={props.flash?.error} variant="danger" />
 
-            {/* Summary Stats */}
-            <Row className="mb-4">
-                {stats.map((s) => (
-                    <Col md={3} key={s.label}>
-                        <Card className="stat-card text-center mb-3 mb-md-0">
-                            <Card.Body>
-                                <div
-                                    className="stat-icon"
-                                    style={{ background: s.bg, color: s.color }}
-                                >
-                                    <i className={`bi bi-${s.icon}`}></i>
+            {/* Page Header */}
+            <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
+                <div>
+                    <h4 className="mb-1 fw-bold">
+                        <i className="bi bi-calendar2-check text-primary me-2"></i>
+                        Campus Resource Booking
+                    </h4>
+                    <p className="text-muted mb-0">
+                        Browse available auditoriums, smart rooms, and projectors, submit booking requests, and track approvals.
+                    </p>
+                </div>
+                <div className="d-flex flex-wrap gap-2">
+                    {isAdmin && (
+                        <Button
+                            variant="outline-secondary"
+                            onClick={() => router.get("/resource-booking/admin")}
+                        >
+                            <i className="bi bi-shield-check me-1"></i>
+                            Manage All Requests
+                        </Button>
+                    )}
+                    {canSubmit && (
+                        <Button variant="primary" onClick={() => openModal()}>
+                            <i className="bi bi-plus-lg me-1"></i>
+                            New Booking Request
+                        </Button>
+                    )}
+                </div>
+            </div>
+
+            {/* Process Flow Banner */}
+            <Card className="mb-4 border-0 bg-light">
+                <Card.Body className="py-3">
+                    <Row className="g-3 align-items-center text-center text-md-start">
+                        <Col md={3}>
+                            <div className="d-flex align-items-center justify-content-center justify-content-md-start gap-2">
+                                <Badge bg="primary" pill>1</Badge>
+                                <div className="small">
+                                    <div className="fw-semibold">Select Resource</div>
+                                    <div className="text-muted">Pick room or projector unit</div>
                                 </div>
-                                <div className="stat-value">{s.value}</div>
-                                <div className="stat-label">{s.label}</div>
-                                {s.sub && (
-                                    <small className="text-muted">{s.sub}</small>
-                                )}
-                            </Card.Body>
-                        </Card>
-                    </Col>
-                ))}
+                            </div>
+                        </Col>
+                        <Col md={3}>
+                            <div className="d-flex align-items-center justify-content-center justify-content-md-start gap-2">
+                                <Badge bg="primary" pill>2</Badge>
+                                <div className="small">
+                                    <div className="fw-semibold">Date &amp; Period</div>
+                                    <div className="text-muted">Single or combined periods</div>
+                                </div>
+                            </div>
+                        </Col>
+                        <Col md={3}>
+                            <div className="d-flex align-items-center justify-content-center justify-content-md-start gap-2">
+                                <Badge bg="warning" text="dark" pill>3</Badge>
+                                <div className="small">
+                                    <div className="fw-semibold">Admin Review</div>
+                                    <div className="text-muted">Conflict &amp; schedule check</div>
+                                </div>
+                            </div>
+                        </Col>
+                        <Col md={3}>
+                            <div className="d-flex align-items-center justify-content-center justify-content-md-start gap-2">
+                                <Badge bg="success" pill>4</Badge>
+                                <div className="small">
+                                    <div className="fw-semibold">Confirmed</div>
+                                    <div className="text-muted">Ready for scheduled slot</div>
+                                </div>
+                            </div>
+                        </Col>
+                    </Row>
+                </Card.Body>
+            </Card>
+
+            {/* Clickable KPI Summary Cards */}
+            <Row className="g-3 mb-4">
+                {kpiCards.map((s) => {
+                    const isActive =
+                        s.filterValue !== ""
+                            ? requestStatus === s.filterValue
+                            : requestStatus === "";
+                    return (
+                        <Col xs={6} md={4} lg key={s.label}>
+                            <Card
+                                className={`stat-card text-center h-100 ${isActive && s.filterValue ? "border-primary" : ""}`}
+                                style={{
+                                    cursor: "pointer",
+                                    outline:
+                                        isActive && s.filterValue
+                                            ? "2px solid #4f46e5"
+                                            : undefined,
+                                }}
+                                onClick={() =>
+                                    setRequestStatus((prev) =>
+                                        prev === s.filterValue ? "" : s.filterValue,
+                                    )
+                                }
+                                title={`Filter my requests: ${s.label}`}
+                            >
+                                <Card.Body className="py-3">
+                                    <div
+                                        className="stat-icon"
+                                        style={{ background: s.bg, color: s.color }}
+                                    >
+                                        <i className={`bi bi-${s.icon}`}></i>
+                                    </div>
+                                    <div className="stat-value">{s.value}</div>
+                                    <div className="stat-label">{s.label}</div>
+                                    {s.sub && (
+                                        <small className="text-muted d-block mt-1">
+                                            {s.sub}
+                                        </small>
+                                    )}
+                                </Card.Body>
+                            </Card>
+                        </Col>
+                    );
+                })}
             </Row>
 
             {/* Available Resources */}
             <Card className="mb-4">
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">
-                            <i className="bi bi-building me-2 text-muted"></i>
-                            Campus Resources
-                        </h5>
-                        {canSubmit && (
-                            <Button onClick={() => openModal()}>
-                                <i className="bi bi-plus-lg me-1"></i>New
-                                Booking Request
-                            </Button>
-                        )}
+                    <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                        <div className="d-flex align-items-center gap-2">
+                            <h5 className="mb-0">
+                                <i className="bi bi-building me-2 text-muted"></i>
+                                Campus Resources
+                            </h5>
+                            <Badge bg="light" text="dark" className="border fw-normal">
+                                {availableUnitsCount}/{totalUnits} units available
+                            </Badge>
+                        </div>
+                        <div className="d-flex flex-wrap align-items-center gap-2">
+                            {resourceTypeOptions.length > 0 && (
+                                <div className="d-flex flex-wrap gap-1">
+                                    <Button
+                                        size="sm"
+                                        variant={resourceTypeFilter === "" ? "primary" : "outline-secondary"}
+                                        onClick={() => setResourceTypeFilter("")}
+                                    >
+                                        All Types
+                                    </Button>
+                                    {resourceTypeOptions.map((opt) => (
+                                        <Button
+                                            key={opt.value}
+                                            size="sm"
+                                            variant={
+                                                resourceTypeFilter === opt.value
+                                                    ? "primary"
+                                                    : "outline-secondary"
+                                            }
+                                            onClick={() =>
+                                                setResourceTypeFilter((prev) =>
+                                                    prev === opt.value ? "" : opt.value,
+                                                )
+                                            }
+                                        >
+                                            {opt.label}
+                                        </Button>
+                                    ))}
+                                </div>
+                            )}
+                            {canSubmit && (
+                                <Button size="sm" onClick={() => openModal(resourceTypeFilter)}>
+                                    <i className="bi bi-plus-lg me-1"></i>New Booking
+                                </Button>
+                            )}
+                        </div>
                     </div>
 
-                    {resources.length > 0 ? (
-                        <Table responsive hover>
+                    {filteredResources.length > 0 ? (
+                        <Table responsive hover className="align-middle mb-0">
                             <thead>
                                 <tr>
                                     <th>Resource</th>
@@ -546,13 +765,12 @@ export default function ResourceBookingIndex() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {resources.map((resource) => {
+                                {filteredResources.map((resource) => {
                                     const availableCount = resource.units.filter(
                                         (u) => u.status === "available",
                                     ).length;
                                     const meta =
-                                        typeMeta[resource.resource_type] ||
-                                        humanize(resource.resource_type);
+                                        typeMeta[resource.resource_type] || {};
                                     return (
                                         <tr key={resource.id}>
                                             <td>
@@ -560,34 +778,49 @@ export default function ResourceBookingIndex() {
                                                     <span
                                                         className="d-inline-flex align-items-center justify-content-center rounded"
                                                         style={{
-                                                            width: "32px",
-                                                            height: "32px",
-                                                            background: meta.bg,
-                                                            color: meta.color,
-                                                            fontSize: "14px",
+                                                            width: "34px",
+                                                            height: "34px",
+                                                            background: meta.bg || "#f1f5f9",
+                                                            color: meta.color || "#475569",
+                                                            fontSize: "15px",
                                                         }}
                                                     >
                                                         <i
                                                             className={`bi bi-${meta.icon || "box-seam"}`}
                                                         ></i>
                                                     </span>
-                                                    <strong>{resource.name}</strong>
+                                                    <div>
+                                                        <strong>{resource.name}</strong>
+                                                    </div>
                                                 </div>
                                             </td>
-                                            <td>{meta.label || humanize(resource.resource_type)}</td>
+                                            <td>
+                                                <Badge
+                                                    bg="light"
+                                                    text="dark"
+                                                    className="border fw-normal"
+                                                >
+                                                    {meta.label || humanize(resource.resource_type)}
+                                                </Badge>
+                                            </td>
                                             <td>{resource.quantity}</td>
                                             <td>
-                                                <Badge bg="success" pill>
-                                                    {availableCount}
+                                                <Badge
+                                                    bg={availableCount > 0 ? "success" : "secondary"}
+                                                    pill
+                                                >
+                                                    {availableCount} / {resource.quantity}
                                                 </Badge>
                                             </td>
                                             <td>
                                                 {resource.is_active ? (
                                                     <Badge bg="success">
+                                                        <i className="bi bi-check-circle me-1"></i>
                                                         Active
                                                     </Badge>
                                                 ) : (
                                                     <Badge bg="danger">
+                                                        <i className="bi bi-slash-circle me-1"></i>
                                                         Inactive
                                                     </Badge>
                                                 )}
@@ -612,8 +845,9 @@ export default function ResourceBookingIndex() {
                         </Table>
                     ) : (
                         <Alert variant="info" className="mb-0">
-                            No resources found. Contact the administrator to
-                            add campus resources.
+                            {resourceTypeFilter
+                                ? "No resources match the selected type filter."
+                                : "No resources found. Contact the administrator to add campus resources."}
                         </Alert>
                     )}
                 </Card.Body>
@@ -744,24 +978,43 @@ export default function ResourceBookingIndex() {
                         <Row>
                             <Col md={4}>
                                 <Form.Group className="mb-3">
+                                    <Form.Label>Date *</Form.Label>
+                                    <Form.Control
+                                        type="date"
+                                        {...register("date")}
+                                        isInvalid={!!errors.date || (!!watchDate && !isSelectedDateWorkingDay)}
+                                        min={localDateStr(1)}
+                                        max={hasAcademicCalendar ? workingDates[workingDates.length - 1] : undefined}
+                                    />
+                                    <Form.Control.Feedback type="invalid">
+                                        {errors.date?.message ||
+                                            "Selected date is not a working day in the Academic Calendar."}
+                                    </Form.Control.Feedback>
+                                    {hasAcademicCalendar && (
+                                        <Form.Text className="text-muted">
+                                            From Academic Calendar
+                                        </Form.Text>
+                                    )}
+                                </Form.Group>
+                            </Col>
+                            <Col md={4}>
+                                <Form.Group className="mb-3">
                                     <Form.Label>Day Order *</Form.Label>
-                                    <Form.Select
-                                        {...register("day")}
+                                    <input type="hidden" {...register("day")} />
+                                    <Form.Control
+                                        type="text"
+                                        readOnly
+                                        value={selectedDayLabel}
+                                        placeholder={watchDate ? "Holiday / Not in Calendar" : "Select a date first"}
                                         isInvalid={!!errors.day}
-                                    >
-                                        <option value="">Select day</option>
-                                        {dayOptions.map((d) => (
-                                            <option
-                                                key={d.value}
-                                                value={d.value}
-                                            >
-                                                {d.label}
-                                            </option>
-                                        ))}
-                                    </Form.Select>
+                                        className="bg-light"
+                                    />
                                     <Form.Control.Feedback type="invalid">
                                         {errors.day?.message}
                                     </Form.Control.Feedback>
+                                    <Form.Text className="text-muted">
+                                        Auto-filled from Academic Calendar
+                                    </Form.Text>
                                 </Form.Group>
                             </Col>
                             <Col md={4}>
@@ -783,20 +1036,6 @@ export default function ResourceBookingIndex() {
                                     </Form.Select>
                                     <Form.Control.Feedback type="invalid">
                                         {errors.period?.message}
-                                    </Form.Control.Feedback>
-                                </Form.Group>
-                            </Col>
-                            <Col md={4}>
-                                <Form.Group className="mb-3">
-                                    <Form.Label>Date *</Form.Label>
-                                    <Form.Control
-                                        type="date"
-                                        {...register("date")}
-                                        isInvalid={!!errors.date}
-                                        min={localDateStr(1)}
-                                    />
-                                    <Form.Control.Feedback type="invalid">
-                                        {errors.date?.message}
                                     </Form.Control.Feedback>
                                 </Form.Group>
                             </Col>
@@ -844,8 +1083,8 @@ export default function ResourceBookingIndex() {
                                 <i className="bi bi-clock me-1"></i>
                                 Time:{" "}
                                 <strong>
-                                    {periodToTime(Number(watchPeriod)).start} -{" "}
-                                    {periodToTime(watchPeriodTo ? Number(watchPeriodTo) : Number(watchPeriod)).end}
+                                    {formatTime12(periodToTime(Number(watchPeriod)).start)} -{" "}
+                                    {formatTime12(periodToTime(watchPeriodTo ? Number(watchPeriodTo) : Number(watchPeriod)).end)}
                                 </strong>
                                 {" "}
                                 <span className="text-muted">
@@ -899,11 +1138,16 @@ export default function ResourceBookingIndex() {
             <Card>
                 <Card.Body>
                     <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-                        <h5 className="mb-0">
-                            <i className="bi bi-journal-text me-2 text-muted"></i>
-                            My Booking Requests
-                        </h5>
-                        <div className="d-flex flex-wrap gap-2">
+                        <div className="d-flex align-items-center gap-2">
+                            <h5 className="mb-0">
+                                <i className="bi bi-journal-text me-2 text-muted"></i>
+                                My Booking Requests
+                            </h5>
+                            <Badge bg="light" text="dark" className="border fw-normal">
+                                {filteredRequests.length}
+                            </Badge>
+                        </div>
+                        <div className="d-flex flex-wrap align-items-center gap-2">
                             <Form.Control
                                 size="sm"
                                 type="text"
@@ -921,19 +1165,62 @@ export default function ResourceBookingIndex() {
                                 <option value="">All Status</option>
                                 <option value="pending_approval">Pending</option>
                                 <option value="approved">Approved</option>
+                                <option value="completed">Completed</option>
                                 <option value="rejected">Rejected</option>
                                 <option value="cancelled">Cancelled</option>
-                                <option value="completed">Completed</option>
+                                <option value="expired">Expired</option>
+                                <option value="rejected_cancelled">Rejected / Cancelled</option>
                             </Form.Select>
+                            {hasRequestFilters && (
+                                <Button
+                                    size="sm"
+                                    variant="outline-secondary"
+                                    onClick={() => {
+                                        setRequestSearch("");
+                                        setRequestStatus("");
+                                    }}
+                                >
+                                    <i className="bi bi-x-circle me-1"></i>Clear
+                                </Button>
+                            )}
                         </div>
                     </div>
+
+                    {/* Status Filter Pills */}
+                    <div className="d-flex flex-wrap gap-1 mb-3">
+                        {statusFilterPills.map((pill) => {
+                            const active = requestStatus === pill.value;
+                            return (
+                                <Button
+                                    key={pill.value || "all"}
+                                    size="sm"
+                                    variant={active ? "primary" : "outline-secondary"}
+                                    className="d-inline-flex align-items-center gap-1"
+                                    onClick={() =>
+                                        setRequestStatus((prev) =>
+                                            prev === pill.value ? "" : pill.value,
+                                        )
+                                    }
+                                >
+                                    <span>{pill.label}</span>
+                                    <Badge
+                                        bg={active ? "light" : "secondary"}
+                                        text={active ? "dark" : "white"}
+                                        pill
+                                    >
+                                        {pill.count}
+                                    </Badge>
+                                </Button>
+                            );
+                        })}
+                    </div>
+
                     {filteredRequests.length > 0 ? (
-                        <Table responsive hover>
+                        <Table responsive hover className="align-middle mb-0">
                             <thead>
                                 <tr>
                                     <th>Request #</th>
-                                    <th>Date</th>
-                                    <th>Time</th>
+                                    <th>Date &amp; Time</th>
                                     <th>Resources</th>
                                     <th>Purpose</th>
                                     <th>Status</th>
@@ -941,83 +1228,111 @@ export default function ResourceBookingIndex() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {filteredRequests.map((req) => (
-                                    <tr key={req.id}>
-                                        <td>
-                                            <span className="fw-semibold text-primary">
-                                                {req.request_number}
-                                            </span>
-                                        </td>
-                                        <td>{formatDate(req.date)}</td>
-                                        <td>{req.time}</td>
-                                        <td>{req.resources}</td>
-                                        <td>{req.purpose}</td>
-                                        <td>
-                                            <Badge bg={statusBadge(req.status)}>
-                                                {humanize(req.status)}
-                                            </Badge>
-                                        </td>
-                                        <td>
-                                            <div className="d-flex gap-1">
+                                {filteredRequests.map((req) => {
+                                    const sMeta = statusMeta[req.status] || {
+                                        bg: statusBadge(req.status),
+                                        text: "white",
+                                        icon: "circle",
+                                        label: humanize(req.status),
+                                    };
+                                    return (
+                                        <tr key={req.id}>
+                                            <td>
                                                 <Button
-                                                    size="sm"
-                                                    variant="outline-primary"
-                                                    title="View Details"
+                                                    variant="link"
+                                                    className="p-0 text-decoration-none fw-semibold"
                                                     onClick={() =>
                                                         router.get(
                                                             `/resource-booking/${req.uuid || req.id}`,
                                                         )
                                                     }
                                                 >
-                                                    <i className="bi bi-eye"></i>
+                                                    {req.request_number}
                                                 </Button>
-                                                {req.status ===
-                                                    "pending_approval" && (
-                                                    <>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline-secondary"
-                                                            title="Edit Request"
-                                                            onClick={() =>
-                                                                openEdit(req)
-                                                            }
-                                                        >
-                                                            <i className="bi bi-pencil-square"></i>
-                                                        </Button>
-                                                        <Button
-                                                            size="sm"
-                                                            variant="outline-warning"
-                                                            title="Cancel Request"
-                                                            onClick={() =>
-                                                                handleCancel(req.uuid || req.id)
-                                                            }
-                                                        >
-                                                            <i className="bi bi-x-circle"></i>
-                                                        </Button>
-                                                    </>
-                                                )}
-                                                {["pending_approval", "cancelled"].includes(req.status) && (
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline-danger"
-                                                        title="Delete Request"
-                                                        onClick={() =>
-                                                            handleDelete(req.uuid || req.id)
-                                                        }
-                                                    >
-                                                        <i className="bi bi-trash"></i>
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
+                                            </td>
+                                            <td>
+                                                <div className="small fw-semibold">
+                                                    <i className="bi bi-calendar3 me-1 text-muted"></i>
+                                                    {formatDate(req.date)}
+                                                </div>
+                                                <div className="small text-muted">
+                                                    <i className="bi bi-clock me-1"></i>
+                                                    {req.time || "-"}
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <Badge
+                                                    bg="light"
+                                                    text="dark"
+                                                    className="border fw-normal"
+                                                >
+                                                    <i className="bi bi-hdd-stack me-1 text-primary"></i>
+                                                    {req.resources || "-"}
+                                                </Badge>
+                                            </td>
+                                            <td>{req.purpose}</td>
+                                            <td>
+                                                <Badge
+                                                    bg={sMeta.bg}
+                                                    text={sMeta.text}
+                                                >
+                                                    <i className={`bi bi-${sMeta.icon} me-1`}></i>
+                                                    {sMeta.label}
+                                                </Badge>
+                                            </td>
+                                            <td>
+                                                <ActionGroup
+                                                    actions={[
+                                                        {
+                                                            key: "view",
+                                                            label: "View Details",
+                                                            icon: "bi-eye",
+                                                            variant: "outline-primary",
+                                                            onClick: () =>
+                                                                router.get(
+                                                                    `/resource-booking/${req.uuid || req.id}`,
+                                                                ),
+                                                        },
+                                                        req.status === "pending_approval" && {
+                                                            key: "edit",
+                                                            label: "Edit Request",
+                                                            icon: "bi-pencil-square",
+                                                            variant: "outline-secondary",
+                                                            onClick: () => openEdit(req),
+                                                        },
+                                                        req.status === "pending_approval" && {
+                                                            key: "cancel",
+                                                            label: "Cancel Request",
+                                                            icon: "bi-x-circle",
+                                                            variant: "outline-warning",
+                                                            onClick: () =>
+                                                                handleCancel(req.uuid || req.id),
+                                                        },
+                                                        isAdminOnly &&
+                                                            ["pending_approval", "cancelled", "expired"].includes(
+                                                                req.status,
+                                                            ) && {
+                                                            key: "delete",
+                                                            label: "Delete Request",
+                                                            icon: "bi-trash",
+                                                            variant: "outline-danger",
+                                                            onClick: () =>
+                                                                handleDelete(req.uuid || req.id),
+                                                        },
+                                                    ]}
+                                                    maxVisible={2}
+                                                />
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </Table>
                     ) : (
                         <Alert variant="info" className="mb-0">
-                            No booking requests found. Click "New Booking
-                            Request" to submit one.
+                            {hasRequestFilters
+                                ? "No booking requests match the current filters."
+                                : 'No booking requests found. Click "New Booking Request" to submit one.'}
                         </Alert>
                     )}
                 </Card.Body>

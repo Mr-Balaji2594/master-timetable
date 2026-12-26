@@ -16,30 +16,44 @@ import Select2 from "../../Components/Select2";
 import Select2Field from "../../Components/Select2Field";
 import FormField from "../../Components/FormField";
 import DataTable from "../../Components/DataTable";
+import ActionGroup from "../../Components/ActionGroup";
 import FormErrors from "../../Components/FormErrors";
 import FlashAlert from "../../Components/FlashAlert";
-import { showConfirm } from "../../Helpers/sweetAlert";
+import { showConfirm, showConfirmCustom } from "../../Helpers/sweetAlert";
 import AuthenticatedLayout from "../../Layouts/Authenticated";
 
 const roles = [
-    "super_admin",
     "admin",
     "principal",
     "vice_principal",
     "hod",
+    "office_admin",
     "staff",
 ];
 
 const roleBadgeColors = {
-    super_admin: "dark",
     admin: "danger",
     principal: "warning",
     vice_principal: "info",
     hod: "success",
+    office_admin: "primary",
     staff: "secondary",
 };
 
 const roleBadgeColor = (role) => roleBadgeColors[role] || "secondary";
+
+const roleLabels = {
+    admin: "Admin",
+    principal: "Principal",
+    vice_principal: "Vice Principal",
+    hod: "HOD",
+    office_admin: "Office Admin",
+    staff: "Staff",
+};
+
+const formatRoleLabel = (role) => roleLabels[role] || role;
+
+const managementRoles = ["admin", "principal", "vice_principal", "hod"];
 
 const modes = ["permanent", "temporary", "contract"];
 
@@ -63,18 +77,45 @@ const schema = z.object({
     is_active: z.boolean().optional(),
 });
 
-export default function Index({ employees, departments, filters, assignableRoles }) {
+export default function Index({ employees, departments, filters, assignableRoles, configuredRoles, configuredDesignations }) {
     const { auth, flash } = usePage().props;
     const user = auth?.user;
-    const canManage = ["admin", "super_admin", "principal"].includes(
+    const isAdmin = user?.role === "admin";
+    const canManage = ["admin", "principal"].includes(
         user?.role,
     );
+    const dynamicRoleLabels = useMemo(() => {
+        const map = { ...roleLabels };
+        (configuredRoles || []).forEach((r) => {
+            if (r?.key && r?.label) map[r.key] = r.label;
+        });
+        return map;
+    }, [configuredRoles]);
+    const getRoleLabel = (role) => dynamicRoleLabels[role] || formatRoleLabel(role);
+    const filterRoleOptions = useMemo(() => {
+        if (configuredRoles?.length) {
+            return configuredRoles.filter((r) => r.enabled !== false).map((r) => r.key);
+        }
+        return roles;
+    }, [configuredRoles]);
     const roleOptions = assignableRoles?.length ? assignableRoles : roles;
     const isHod = user?.role === 'hod'
     const [show, setShow] = useState(false);
     const [edit, setEdit] = useState(null);
+    const designationOptions = useMemo(() => {
+        const list = (configuredDesignations || [])
+            .filter((d) => d?.name && d.enabled !== false)
+            .map((d) => d.name);
+        const current = edit?.designation ? String(edit.designation) : "";
+        if (current && !list.includes(current)) {
+            list.push(current);
+        }
+        return list.map((name) => ({ value: name, label: name }));
+    }, [configuredDesignations, edit?.designation]);
     const [viewOnly, setViewOnly] = useState(false);
-    const [deptFilter, setDeptFilter] = useState(isHod ? String(user?.dept_id ?? '') : (filters?.department_id || ""));
+    const [deptFilter, setDeptFilter] = useState(isHod ? String(user?.department_id ?? '') : (filters?.department_id || ""));
+    const [statusFilter, setStatusFilter] = useState("all");
+    const [roleFilter, setRoleFilter] = useState("");
 
     const defaults = {
         emp_id: "",
@@ -170,45 +211,137 @@ export default function Index({ employees, departments, filters, assignableRoles
         if (result.isConfirmed) router.delete(`/employees/${emp.id}`)
     };
     const resetPwd = async (id) => {
-        const result = await showConfirm("Reset Password?", "Password will be reset to default.");
+        const result = await showConfirmCustom({
+            title: "Reset Password?",
+            text: "Password will be reset to default.",
+            icon: "warning",
+            confirmText: "Yes, Reset it",
+        });
         if (result.isConfirmed) router.post(`/employees/${id}/reset-password`, {}, { preserveState: true });
     };
     const toggleStatus = (e) => router.post(`/employees/${e.id}/toggle-status`, {}, { preserveState: true });
 
-    const filtered = deptFilter
-        ? employees.filter((e) => e.department_id == deptFilter)
-        : employees;
+    const scopedEmployees = useMemo(() => {
+        let list = isAdmin ? employees : employees.filter((e) => e.is_active !== false);
+        if (isHod && user?.department_id) {
+            list = list.filter(
+                (e) => String(e.department_id) === String(user.department_id),
+            );
+        }
+        return list;
+    }, [employees, isAdmin, isHod, user?.department_id]);
+
+    const stats = useMemo(() => {
+        const total = scopedEmployees.length;
+        const active = scopedEmployees.filter((e) => e.is_active !== false).length;
+        const inactive = total - active;
+        const management = scopedEmployees.filter((e) => managementRoles.includes(e.role)).length;
+        return { total, active, inactive, management };
+    }, [scopedEmployees]);
+
+    const filtered = useMemo(() => {
+        return employees.filter((e) => {
+            if (!isAdmin && e.is_active === false) return false;
+            if (deptFilter && e.department_id != deptFilter) return false;
+            if (roleFilter && e.role !== roleFilter) return false;
+            if (statusFilter === "active" && e.is_active === false) return false;
+            if (statusFilter === "inactive" && e.is_active !== false) return false;
+            if (statusFilter === "management" && !managementRoles.includes(e.role)) return false;
+            return true;
+        });
+    }, [employees, isAdmin, deptFilter, roleFilter, statusFilter]);
+
+    const toggleStatusFilter = (key) => {
+        setStatusFilter((prev) => (prev === key ? "all" : key));
+    };
+
+    const hasActiveFilters = Boolean(
+        (!isHod && deptFilter) || roleFilter || statusFilter !== "all",
+    );
+
+    const clearAllFilters = () => {
+        if (!isHod) setDeptFilter("");
+        setRoleFilter("");
+        setStatusFilter("all");
+    };
 
     const columns = useMemo(
         () => [
-            { header: "Emp ID", accessorKey: "emp_id" },
-            { header: "Name", accessorKey: "name" },
-            { header: "Email", accessorKey: "email", cell: ({ getValue }) => getValue() || "—" },
-            { header: "Designation", accessorKey: "designation" },
             {
-                header: "Mode",
-                accessorKey: "mode",
+                header: "Emp ID",
+                accessorKey: "emp_id",
                 cell: ({ getValue }) => (
-                    <Badge
-                        bg={modeBadgeColor(getValue())}
-                        style={{ fontSize: '12px', letterSpacing: '0.3px' }}
-                    >
-                        {getValue() || 'permanent'}
-                    </Badge>
+                    <span className="font-monospace fw-semibold text-primary text-nowrap">
+                        {getValue()}
+                    </span>
                 ),
             },
-            { header: "Department", accessorKey: "department.name" },
             {
-                header: "Role",
-                accessorKey: "role",
-                cell: ({ getValue }) => (
-                    <Badge
-                        bg={roleBadgeColor(getValue())}
-                        className="role-badge"
-                        style={{ fontSize: '12px', letterSpacing: '0.3px' }}
-                    >
-                        {getValue()}
-                    </Badge>
+                header: "Staff",
+                id: "staff",
+                accessorFn: (row) => `${row.name || ""} ${row.email || ""}`,
+                cell: ({ row }) => (
+                    <div style={{ minWidth: 170 }}>
+                        <div className="fw-semibold text-dark">{row.original.name}</div>
+                        <div className="text-muted small text-truncate" style={{ maxWidth: 220 }} title={row.original.email || ""}>
+                            {row.original.email ? (
+                                <>
+                                    <i className="bi bi-envelope me-1"></i>
+                                    {row.original.email}
+                                </>
+                            ) : (
+                                "No email"
+                            )}
+                        </div>
+                    </div>
+                ),
+            },
+            {
+                header: "Department",
+                id: "department",
+                accessorFn: (row) => `${row.department?.name || ""} ${row.designation || ""}`,
+                cell: ({ row }) => (
+                    <div>
+                        {row.original.department?.name ? (
+                            <Badge
+                                bg="light"
+                                text="dark"
+                                className="border fw-normal text-nowrap"
+                                style={{ fontSize: "12px" }}
+                            >
+                                <i className="bi bi-building me-1 text-primary"></i>
+                                {row.original.department.name}
+                            </Badge>
+                        ) : (
+                            <span className="text-muted">—</span>
+                        )}
+                        {row.original.designation && (
+                            <div className="text-muted small mt-1">{row.original.designation}</div>
+                        )}
+                    </div>
+                ),
+            },
+            {
+                header: "Role & Mode",
+                id: "role",
+                accessorFn: (row) => `${row.role || ""} ${row.mode || ""}`,
+                cell: ({ row }) => (
+                    <div className="d-flex flex-column align-items-start gap-1 text-nowrap">
+                        <Badge
+                            bg={roleBadgeColor(row.original.role)}
+                            className="role-badge"
+                            style={{ fontSize: "11px", letterSpacing: "0.3px" }}
+                        >
+                            {getRoleLabel(row.original.role)}
+                        </Badge>
+                        <Badge
+                            bg={modeBadgeColor(row.original.mode)}
+                            className="text-capitalize"
+                            style={{ fontSize: "11px", letterSpacing: "0.3px" }}
+                        >
+                            {row.original.mode || "permanent"}
+                        </Badge>
+                    </div>
                 ),
             },
             {
@@ -218,10 +351,11 @@ export default function Index({ employees, departments, filters, assignableRoles
                 cell: ({ row }) => (
                     <Badge
                         bg={row.original.is_active !== false ? "success" : "secondary"}
-                        style={{ fontSize: '12px', letterSpacing: '0.3px' }}
+                        className="text-nowrap"
+                        style={{ fontSize: "12px", letterSpacing: "0.3px" }}
                     >
-                        <i className={`bi bi-${row.original.is_active !== false ? 'check-circle' : 'x-circle'} me-1`}></i>
-                        {row.original.is_active !== false ? 'Active' : 'Inactive'}
+                        <i className={`bi bi-${row.original.is_active !== false ? "check-circle" : "x-circle"} me-1`}></i>
+                        {row.original.is_active !== false ? "Active" : "Inactive"}
                     </Badge>
                 ),
             },
@@ -230,72 +364,96 @@ export default function Index({ employees, departments, filters, assignableRoles
                 id: "actions",
                 enableSorting: false,
                 enableColumnFilter: false,
-                cell: ({ row }) => (
-                    <div className="d-flex gap-1 align-items-center flex-wrap">
-                        {canManage && (
-                            <Button
-                                size="sm"
-                                variant="outline-primary"
-                                onClick={() => openEdit(row.original)}
-                                title="Edit"
-                            >
-                                <i className="bi bi-pencil-square"></i>
-                            </Button>
-                        )}
-                        {!canManage && (
-                            <Button
-                                size="sm"
-                                variant="outline-info"
-                                onClick={() => openView(row.original)}
-                                title="View"
-                            >
-                                <i className="bi bi-eye"></i>
-                            </Button>
-                        )}
-                        <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            onClick={() => router.visit(`/profile/${row.original.emp_id}`)}
-                            title="Profile"
-                        >
-                            <i className="bi bi-person-circle"></i>
-                        </Button>
-                        {canManage && (
-                            <Button
-                                size="sm"
-                                variant={row.original.is_active !== false ? "outline-secondary" : "outline-success"}
-                                onClick={() => toggleStatus(row.original)}
-                                title={row.original.is_active !== false ? 'Deactivate' : 'Activate'}
-                            >
-                                <i className={`bi bi-toggle-${row.original.is_active !== false ? 'on' : 'off'}`}></i>
-                            </Button>
-                        )}
-                        {canManage && (
-                            <Button
-                                size="sm"
-                                variant="outline-warning"
-                                onClick={() => resetPwd(row.original.id)}
-                                title="Reset Password"
-                            >
-                                <i className="bi bi-key"></i>
-                            </Button>
-                        )}
-                        {canManage && (
-                            <Button
-                                size="sm"
-                                variant="outline-danger"
-                                onClick={() => handleDelete(row.original)}
-                                title="Delete"
-                            >
-                                <i className="bi bi-trash"></i>
-                            </Button>
-                        )}
-                    </div>
-                ),
+                cell: ({ row }) => {
+                    const emp = row.original;
+                    const isActive = emp.is_active !== false;
+                    const actions = [
+                        canManage
+                            ? {
+                                  key: "edit",
+                                  label: "Edit",
+                                  icon: "bi-pencil-square",
+                                  variant: "outline-primary",
+                                  onClick: () => openEdit(emp),
+                              }
+                            : {
+                                  key: "view",
+                                  label: "View",
+                                  icon: "bi-eye",
+                                  variant: "outline-info",
+                                  onClick: () => openView(emp),
+                              },
+                        {
+                            key: "profile",
+                            label: "Profile",
+                            icon: "bi-person-circle",
+                            variant: "outline-secondary",
+                            onClick: () => router.visit(`/profile/${emp.emp_id}`),
+                        },
+                        canManage && {
+                            key: "toggle",
+                            label: isActive ? "Deactivate" : "Activate",
+                            icon: `bi-toggle-${isActive ? "on" : "off"}`,
+                            variant: isActive ? "outline-secondary" : "outline-success",
+                            onClick: () => toggleStatus(emp),
+                        },
+                        canManage && {
+                            key: "reset-pwd",
+                            label: "Reset Password",
+                            icon: "bi-key",
+                            variant: "outline-warning",
+                            onClick: () => resetPwd(emp.id),
+                        },
+                        canManage && {
+                            key: "delete",
+                            label: "Delete",
+                            icon: "bi-trash",
+                            variant: "outline-danger",
+                            onClick: () => handleDelete(emp),
+                        },
+                    ];
+
+                    return <ActionGroup actions={actions} maxVisible={2} />;
+                },
             },
         ],
         [canManage],
     );
+
+    const kpiCards = [
+        {
+            key: "all",
+            label: "Total Staff",
+            value: stats.total,
+            icon: "bi-people",
+            color: "primary",
+        },
+        {
+            key: "active",
+            label: "Active Staff",
+            value: stats.active,
+            icon: "bi-person-check",
+            color: "success",
+        },
+        ...(isAdmin
+            ? [
+                  {
+                      key: "inactive",
+                      label: "Inactive Staff",
+                      value: stats.inactive,
+                      icon: "bi-person-dash",
+                      color: "secondary",
+                  },
+              ]
+            : []),
+        {
+            key: "management",
+            label: "Management / HODs",
+            value: stats.management,
+            icon: "bi-shield-check",
+            color: "warning",
+        },
+    ];
 
     return (
         <AuthenticatedLayout>
@@ -303,17 +461,54 @@ export default function Index({ employees, departments, filters, assignableRoles
             <FlashAlert message={flash?.success} />
             <FlashAlert message={flash?.error} variant="danger" />
 
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <div>
+                    <h4 className="mb-1 fw-bold d-flex align-items-center gap-2">
+                        <i className="bi bi-people-fill text-primary"></i>
+                        Staff Directory
+                    </h4>
+                    <p className="text-muted mb-0 small">
+                        Manage faculty and staff accounts, department assignments, roles, and access status.
+                    </p>
+                </div>
+                {canManage && (
+                    <Button onClick={openCreate} variant="primary">
+                        <i className="bi bi-plus-lg me-1"></i>Add Staff
+                    </Button>
+                )}
+            </div>
+
+            <Row className="g-3 mb-3">
+                {kpiCards.map((card) => {
+                    const isActive = statusFilter === card.key;
+                    return (
+                        <Col xs={6} md={isAdmin ? 3 : 4} key={card.key}>
+                            <Card
+                                className={`h-100 border ${isActive ? `border-${card.color} shadow-sm` : "border-light-subtle"}`}
+                                style={{ cursor: "pointer", transition: "all 0.15s ease-in-out" }}
+                                onClick={() => toggleStatusFilter(card.key)}
+                            >
+                                <Card.Body className="d-flex align-items-center justify-content-between py-3">
+                                    <div>
+                                        <div className="text-muted small fw-medium">{card.label}</div>
+                                        <div className="fs-4 fw-bold mt-1">{card.value}</div>
+                                    </div>
+                                    <div
+                                        className={`d-flex align-items-center justify-content-center rounded-circle bg-${card.color} bg-opacity-10 text-${card.color}`}
+                                        style={{ width: 44, height: 44 }}
+                                    >
+                                        <i className={`bi ${card.icon} fs-5`}></i>
+                                    </div>
+                                </Card.Body>
+                            </Card>
+                        </Col>
+                    );
+                })}
+            </Row>
+
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">All Staff</h5>
-                        {canManage && (
-                            <Button onClick={openCreate}>
-                                <i className="bi bi-plus-lg me-1"></i>Add
-                            </Button>
-                        )}
-                    </div>
-                    <Row className="mb-3">
+                    <Row className="g-2 align-items-center mb-3">
                         <Col md={3}>
                             <Select2
                                 value={deptFilter}
@@ -325,6 +520,66 @@ export default function Index({ employees, departments, filters, assignableRoles
                                 placeholder="All Departments"
                                 isDisabled={isHod}
                             />
+                        </Col>
+                        <Col md={3}>
+                            <Select2
+                                value={roleFilter}
+                                onChange={(v) => setRoleFilter(v)}
+                                options={filterRoleOptions.map((r) => ({
+                                    value: r,
+                                    label: getRoleLabel(r),
+                                }))}
+                                placeholder="All Roles"
+                                isClearable
+                            />
+                        </Col>
+                        <Col md={6}>
+                            <div className="d-flex flex-wrap align-items-center justify-content-md-end gap-2">
+                                <Button
+                                    size="sm"
+                                    variant={statusFilter === "all" ? "primary" : "outline-secondary"}
+                                    className="rounded-pill px-3"
+                                    onClick={() => setStatusFilter("all")}
+                                >
+                                    All ({stats.total})
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant={statusFilter === "active" ? "success" : "outline-secondary"}
+                                    className="rounded-pill px-3"
+                                    onClick={() => setStatusFilter("active")}
+                                >
+                                    Active ({stats.active})
+                                </Button>
+                                {isAdmin && (
+                                    <Button
+                                        size="sm"
+                                        variant={statusFilter === "inactive" ? "secondary" : "outline-secondary"}
+                                        className="rounded-pill px-3"
+                                        onClick={() => setStatusFilter("inactive")}
+                                    >
+                                        Inactive ({stats.inactive})
+                                    </Button>
+                                )}
+                                <Button
+                                    size="sm"
+                                    variant={statusFilter === "management" ? "warning" : "outline-secondary"}
+                                    className="rounded-pill px-3"
+                                    onClick={() => setStatusFilter("management")}
+                                >
+                                    Management ({stats.management})
+                                </Button>
+                                {hasActiveFilters && (
+                                    <Button
+                                        size="sm"
+                                        variant="link"
+                                        className="text-decoration-none p-0 ms-1"
+                                        onClick={clearAllFilters}
+                                    >
+                                        <i className="bi bi-x-circle me-1"></i>Reset
+                                    </Button>
+                                )}
+                            </div>
                         </Col>
                     </Row>
                     <DataTable data={filtered} columns={columns} searchable />
@@ -350,7 +605,7 @@ export default function Index({ employees, departments, filters, assignableRoles
                                     disabled={viewOnly}
                                     readOnly={
                                         !viewOnly && !!edit &&
-                                        !["admin", "super_admin"].includes(
+                                        !["admin"].includes(
                                             user?.role,
                                         )
                                     }
@@ -382,12 +637,7 @@ export default function Index({ employees, departments, filters, assignableRoles
                                     label="Designation"
                                     control={control}
                                     errors={errors}
-                                    options={[
-                                        { value: 'Assistant Professor', label: 'Assistant Professor' },
-                                        { value: 'Associate Professor', label: 'Associate Professor' },
-                                        { value: 'Head of Department', label: 'Head of Department' },
-                                        { value: 'Lab Assistant', label: 'Lab Assistant' },
-                                    ]}
+                                    options={designationOptions}
                                     isClearable={false}
                                     isDisabled={viewOnly}
                                 />
@@ -428,7 +678,7 @@ export default function Index({ employees, departments, filters, assignableRoles
                                     errors={errors}
                                     options={roleOptions.map((r) => ({
                                         value: r,
-                                        label: r,
+                                        label: getRoleLabel(r),
                                     }))}
                                     isClearable={false}
                                     isDisabled={viewOnly}

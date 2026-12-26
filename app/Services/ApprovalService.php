@@ -112,8 +112,21 @@ class ApprovalService
             $this->createAuditLog($bookingRequest, 'rejected', $admin, $remarks);
 
             // 5. Release any allocated resources if the request was partially allocated
-            // Only release if items exist and are in allocated state
-            $bookingRequest->items()->where('status', 'allocated')->each->update(['status' => 'released']);
+            $unitIds = $bookingRequest->items()->where('status', 'allocated')->pluck('resource_unit_id')->unique()->values();
+            $bookingRequest->items()->where('status', 'allocated')->update(['status' => 'released', 'updated_at' => now()]);
+            if ($unitIds->isNotEmpty()) {
+                $nowStr = Carbon::now((string) setting('timezone', config('app.timezone', 'Asia/Kolkata')))->format('Y-m-d H:i:s');
+                ResourceUnit::whereIn('id', $unitIds)
+                    ->where('status', 'booked')
+                    ->whereNotExists(function ($q) use ($nowStr) {
+                        $q->select(DB::raw(1))
+                            ->from('booking_request_items')
+                            ->whereColumn('booking_request_items.resource_unit_id', 'resource_units.id')
+                            ->whereIn('booking_request_items.status', ['pending', 'allocated'])
+                            ->where('booking_request_items.booking_end', '>', $nowStr);
+                    })
+                    ->update(['status' => 'available', 'updated_at' => now()]);
+            }
 
             return [
                 'success' => true,
@@ -161,6 +174,73 @@ class ApprovalService
             return [
                 'success' => true,
                 'message' => "Booking request {$bookingRequest->request_number} cancelled successfully.",
+                'booking_request' => $bookingRequest,
+            ];
+        });
+    }
+
+    /**
+     * Manually release allocated resources and mark an approved booking as completed.
+     *
+     * @param BookingRequest $bookingRequest
+     * @param Employee $admin
+     * @param string $remarks
+     * @return array ['success' => bool, 'message' => string, 'booking_request' => BookingRequest]
+     */
+    public function complete(BookingRequest $bookingRequest, Employee $admin, string $remarks = ''): array
+    {
+        return DB::transaction(function () use ($bookingRequest, $admin, $remarks) {
+            if (! $bookingRequest->isApproved()) {
+                throw new \Exception(
+                    "Booking request {$bookingRequest->request_number} is not in approved state (current: {$bookingRequest->status}). Cannot complete."
+                );
+            }
+
+            $now = now();
+
+            $unitIds = $bookingRequest->items()
+                ->whereIn('status', ['pending', 'allocated'])
+                ->pluck('resource_unit_id')
+                ->unique()
+                ->values();
+
+            $bookingRequest->items()
+                ->whereIn('status', ['pending', 'allocated'])
+                ->update([
+                    'status' => 'released',
+                    'updated_at' => $now,
+                ]);
+
+            if ($unitIds->isNotEmpty()) {
+                ResourceUnit::whereIn('id', $unitIds)
+                    ->where('status', 'booked')
+                    ->whereNotExists(function ($q) use ($now) {
+                        $q->select(DB::raw(1))
+                            ->from('booking_request_items')
+                            ->whereColumn('booking_request_items.resource_unit_id', 'resource_units.id')
+                            ->whereIn('booking_request_items.status', ['pending', 'allocated'])
+                            ->where('booking_request_items.booking_end', '>', $now);
+                    })
+                    ->update([
+                        'status' => 'available',
+                        'updated_at' => $now,
+                    ]);
+            }
+
+            $bookingRequest->status = 'completed';
+            $bookingRequest->completed_at = $now;
+            $bookingRequest->admin_id = $admin->id;
+            if ($remarks !== '') {
+                $bookingRequest->remarks = $remarks;
+            }
+            $bookingRequest->save();
+
+            $this->createStatusHistory($bookingRequest, 'completed', $admin);
+            $this->createAuditLog($bookingRequest, 'completed', $admin, $remarks);
+
+            return [
+                'success' => true,
+                'message' => "Booking request {$bookingRequest->request_number} released and marked as completed.",
                 'booking_request' => $bookingRequest,
             ];
         });

@@ -28,6 +28,17 @@ class EnsureAccountStatus
             return redirect()->route('login')->with('error', 'Your account has been deactivated. Please contact the administrator.');
         }
 
+        // During maintenance mode, only admins may stay signed in.
+        if (! $user->isAdmin() && setting('maintenance_mode_enabled', false)) {
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            $msg = (string) setting('maintenance_mode_message', 'System is currently under maintenance. Please try again later.');
+
+            return redirect()->route('login')->with('error', $msg !== '' ? $msg : 'System is currently under maintenance. Please try again later.');
+        }
+
         // Accounts flagged for a mandatory password change may only visit the
         // change-password screen (and log out) until the password is updated.
         if ($user->must_change_password && !in_array($path, ['change-password', 'logout'], true)) {

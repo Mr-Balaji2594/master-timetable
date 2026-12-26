@@ -44,6 +44,8 @@ class SettingsTest extends TestCase
         $values['institution_name'] = 'ATASC College';
         $values['academic_semester'] = 'Even';
         $values['idle_timeout_minutes'] = 20;
+        $values['monthly_permission_limit'] = 3;
+        $values['permission_auto_half_day_enabled'] = false;
 
         $response = $this->actingAs($admin)->put('/settings', $values);
 
@@ -51,6 +53,8 @@ class SettingsTest extends TestCase
         $this->assertSame('ATASC College', Setting::where('key', 'institution_name')->value('value'));
         $this->assertSame('Even', Setting::where('key', 'academic_semester')->value('value'));
         $this->assertSame('20', Setting::where('key', 'idle_timeout_minutes')->value('value'));
+        $this->assertSame('3', Setting::where('key', 'monthly_permission_limit')->value('value'));
+        $this->assertSame('0', Setting::where('key', 'permission_auto_half_day_enabled')->value('value'));
 
         audit_log_flush();
         $this->assertDatabaseHas('audit_logs', [

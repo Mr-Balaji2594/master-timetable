@@ -3,8 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\CommonPaperAllocation;
-use App\Models\SchoolClass;
-use App\Models\Subject;
+use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -15,41 +14,54 @@ class CommonPaperController extends Controller
         $user = Auth::user();
         $isFullAccess = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
 
-        $allocations = CommonPaperAllocation::select(['id', 'subject_id', 'class_id'])
-            ->with(['class:id,name'])
-            ->when(!$isFullAccess, fn($q) => $q->whereHas('subject', fn($q) => $q->where('department_id', $user->department_id)))
-            ->get();
+        $allocations = CommonPaperAllocation::query()
+            ->leftJoin('classes as cls', 'cls.id', '=', 'common_paper_allocations.class_id')
+            ->leftJoin('subjects as sub', 'sub.id', '=', 'common_paper_allocations.subject_id')
+            ->when(!$isFullAccess, fn($q) => $q->where('sub.department_id', $user->department_id))
+            ->toBase()
+            ->get([
+                'common_paper_allocations.id',
+                'common_paper_allocations.subject_id',
+                'common_paper_allocations.class_id',
+                'cls.name as class_name',
+            ]);
 
-        $allCommonSubjects = Subject::with('department:id,name')
-            ->where('is_common', true)
-            ->orderBy('name')
-            ->get(['id', 'name', 'code', 'department_id']);
+        $allCommonSubjects = collect(ReferenceCache::subjects())
+            ->filter(fn($s) => !empty($s['is_common']))
+            ->sortBy('name')
+            ->values();
 
         $allocatedGrouped = $allocations->groupBy('subject_id')
             ->map(fn($group) => [
-                'id' => $group->first()->id,
-                'slot_ids' => $group->pluck('id')->toArray(),
-                'subject_id' => $group->first()->subject_id,
-                'class_ids' => $group->pluck('class_id')->toArray(),
-                'classes' => $group->map(fn($a) => $a->class ? ['name' => $a->class->name] : null)->filter()->values(),
+                'id' => (int) $group->first()->id,
+                'slot_ids' => $group->pluck('id')->map(fn($id) => (int) $id)->toArray(),
+                'subject_id' => (int) $group->first()->subject_id,
+                'class_ids' => $group->pluck('class_id')->map(fn($id) => (int) $id)->toArray(),
+                'classes' => $group->map(fn($a) => $a->class_name ? ['name' => $a->class_name] : null)->filter()->values(),
             ])
             ->values();
 
         $allocatedSubjectIds = $allocatedGrouped->pluck('subject_id')->unique()->values()->toArray();
 
         $commonSubjects = $allCommonSubjects->map(fn($s) => [
-            'id' => $s->id,
-            'name' => $s->name,
-            'code' => $s->code,
-            'department' => $s->department ? ['name' => $s->department->name] : null,
-            'is_allocated' => in_array($s->id, $allocatedSubjectIds),
-            'allocations' => $allocatedGrouped->filter(fn($a) => $a['subject_id'] === $s->id)->values(),
+            'id' => $s['id'],
+            'name' => $s['name'],
+            'code' => $s['code'],
+            'department' => $s['department'],
+            'is_allocated' => in_array($s['id'], $allocatedSubjectIds),
+            'allocations' => $allocatedGrouped->filter(fn($a) => $a['subject_id'] === $s['id'])->values(),
         ]);
 
-        $classes = SchoolClass::with('department:id,name')
-            ->when(!$isFullAccess, fn($q) => $q->where('department_id', $user->department_id))
-            ->orderBy('name')
-            ->get(['id', 'name', 'department_id', 'year']);
+        $classes = collect(ReferenceCache::classes())
+            ->when(!$isFullAccess, fn($c) => $c->where('department_id', $user->department_id))
+            ->map(fn($c) => [
+                'id' => $c['id'],
+                'name' => $c['name'],
+                'department_id' => $c['department_id'],
+                'year' => $c['year'],
+                'department' => $c['department'],
+            ])
+            ->values();
 
         $commonSubjectOptions = $commonSubjects->map(fn($s) => [
             'id' => $s['id'],
@@ -91,7 +103,6 @@ class CommonPaperController extends Controller
                     'class_id' => $classId,
                     'subject_id' => $data['subject_id'],
                     'created_at' => $now,
-                    'updated_at' => $now,
                 ];
             }
         }
@@ -118,6 +129,9 @@ class CommonPaperController extends Controller
             'subject_id' => 'required|integer|exists:subjects,id',
         ]);
 
+        // The subject of an allocation is fixed; ignore any tampered subject_id.
+        $data['subject_id'] = $commonPaperAllocation->subject_id;
+
         $existingClassIds = CommonPaperAllocation::where('subject_id', $data['subject_id'])
             ->pluck('class_id')
             ->flip()
@@ -136,7 +150,6 @@ class CommonPaperController extends Controller
                     'class_id' => $classId,
                     'subject_id' => $data['subject_id'],
                     'created_at' => $now,
-                    'updated_at' => $now,
                 ];
             }
         }

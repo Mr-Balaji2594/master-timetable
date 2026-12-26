@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\SubstitutionDuty;
 use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class CompensationController extends Controller
@@ -30,10 +31,8 @@ class CompensationController extends Controller
         }
 
         if ($user->isHOD()) {
-            $departmentId = (int) $user->department_id;
-
-            return (int) $compensation->originalEmployee?->department_id === $departmentId
-                || (int) $compensation->substituteEmployee?->department_id === $departmentId;
+            return $user->managesDepartment($compensation->originalEmployee?->department_id !== null ? (int) $compensation->originalEmployee->department_id : null)
+                || $user->managesDepartment($compensation->substituteEmployee?->department_id !== null ? (int) $compensation->substituteEmployee->department_id : null);
         }
 
         return false;
@@ -48,7 +47,7 @@ class CompensationController extends Controller
     public function index()
     {
         $user = Auth::user();
-        $deptId = (int) $user->department_id;
+        $hodDeptIds = $user->isHOD() ? $user->managedDepartmentIds() : [];
 
         $compensations = Compensation::query()
             ->leftJoin('employees as orig', 'orig.id', '=', 'compensation.original_employee_id')
@@ -59,8 +58,8 @@ class CompensationController extends Controller
                 $q->where('compensation.original_employee_id', $user->id)
                     ->orWhere('compensation.substitute_employee_id', $user->id);
             }))
-            ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $deptId) {
-                $q->where('orig.department_id', $deptId)
+            ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $hodDeptIds) {
+                $q->whereIn('orig.department_id', $hodDeptIds)
                     ->orWhere('compensation.substitute_employee_id', $user->id)
                     ->orWhere('compensation.original_employee_id', $user->id);
             }))
@@ -143,18 +142,39 @@ class CompensationController extends Controller
             'leave_date' => 'required|date',
         ]);
 
-        $original = Employee::find($data['original_employee_id']);
+        $duty = SubstitutionDuty::with(['originalEmployee:id,department_id', 'substituteEmployee:id,department_id'])
+            ->findOrFail($data['substitution_id']);
 
-        if ($original === null) {
-            abort(422, 'Unknown employee selected.');
+        if ($duty->compensated || ($duty->status ?? 'pending') !== 'pending') {
+            return redirect()->back()->with('error', 'This substitution duty has already been compensated or closed.');
         }
 
-        $substitutionId = $data['substitution_id'];
+        if ((int) $data['original_employee_id'] !== (int) $duty->substitute_employee_id
+            || (int) $data['substitute_employee_id'] !== (int) $duty->original_employee_id) {
+            abort(422, 'Compensation staff must match the referenced substitution duty.');
+        }
+
+        if ($user->isStaff()) {
+            if ((int) $user->id !== (int) $duty->original_employee_id && (int) $user->id !== (int) $duty->substitute_employee_id) {
+                abort(403, 'You can only raise compensation for your own substitution duties.');
+            }
+        } elseif ($user->isHOD()) {
+            if (! $user->managesDepartment($duty->originalEmployee?->department_id !== null ? (int) $duty->originalEmployee->department_id : null)
+                && ! $user->managesDepartment($duty->substituteEmployee?->department_id !== null ? (int) $duty->substituteEmployee->department_id : null)) {
+                abort(403, 'You can only manage compensations within your department.');
+            }
+        } elseif (! $user->isManagement()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $substitutionId = $duty->id;
         unset($data['substitution_id']);
         $data['status'] = 'pending';
 
-        Compensation::create($data);
-        SubstitutionDuty::where('id', $substitutionId)->update(['compensated' => true]);
+        DB::transaction(function () use ($data, $duty) {
+            Compensation::create($data);
+            $duty->update(['compensated' => true]);
+        });
         audit_log('compensation_create', "Created compensation for substitution #{$substitutionId} on {$data['leave_date']}");
 
         return redirect()->back()->with('success', 'Compensation record created successfully');

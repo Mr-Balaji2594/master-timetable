@@ -1,5 +1,5 @@
 import { Head, usePage, router } from '@inertiajs/react'
-import { Card, Button, Modal, Form, Row, Col, Badge, Table, Alert } from 'react-bootstrap'
+import { Card, Button, Modal, Form, Row, Col, Badge, Table, Alert, InputGroup } from 'react-bootstrap'
 import { useState, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -33,6 +33,9 @@ export default function ManageResources() {
 
     const [show, setShow] = useState(false)
     const [edit, setEdit] = useState(null)
+    const [typeFilter, setTypeFilter] = useState('all')
+    const [statusFilter, setStatusFilter] = useState('all')
+    const [search, setSearch] = useState('')
 
     const { register, handleSubmit, reset, formState: { errors } } = useForm({
         resolver: zodResolver(schema),
@@ -80,40 +83,154 @@ export default function ManageResources() {
         return map[status] || 'secondary'
     }
 
-    const groupedByType = resources.reduce((acc, r) => {
-        if (!acc[r.resource_type]) acc[r.resource_type] = []
-        acc[r.resource_type].push(r)
-        return acc
-    }, {})
+    const availableTypes = useMemo(() => {
+        const counts = resources.reduce((acc, r) => {
+            acc[r.resource_type] = (acc[r.resource_type] || 0) + 1
+            return acc
+        }, {})
+        const known = RESOURCE_TYPES.filter(t => counts[t.value]).map(t => ({ ...t, count: counts[t.value] }))
+        const extra = Object.keys(counts)
+            .filter(k => !RESOURCE_TYPES.some(t => t.value === k))
+            .map(k => ({ ...typeMeta(k), count: counts[k] }))
+        return [...known, ...extra]
+    }, [resources])
 
-    const totalUnits = resources.reduce((sum, r) => sum + (r.units_count || 0), 0)
-    const totalAvailable = resources.reduce((sum, r) => sum + (r.available_count || 0), 0)
-    const activeCount = resources.filter(r => r.is_active).length
+    const filteredResources = useMemo(() => {
+        const q = search.trim().toLowerCase()
+        return resources.filter((r) => {
+            if (typeFilter !== 'all' && r.resource_type !== typeFilter) return false
+            if (statusFilter === 'active' && !r.is_active) return false
+            if (statusFilter === 'inactive' && r.is_active) return false
+            if (statusFilter === 'available' && (r.available_count || 0) <= 0) return false
+            if (statusFilter === 'unavailable' && (r.available_count || 0) > 0) return false
+            if (q) {
+                const hay = `${r.name || ''} ${r.description || ''} ${typeMeta(r.resource_type).label}`.toLowerCase()
+                if (!hay.includes(q)) return false
+            }
+            return true
+        })
+    }, [resources, typeFilter, statusFilter, search])
+
+    const groupedByType = useMemo(() => {
+        return filteredResources.reduce((acc, r) => {
+            if (!acc[r.resource_type]) acc[r.resource_type] = []
+            acc[r.resource_type].push(r)
+            return acc
+        }, {})
+    }, [filteredResources])
+
+    const totalUnits = useMemo(() => resources.reduce((sum, r) => sum + (r.units_count || 0), 0), [resources])
+    const totalAvailable = useMemo(() => resources.reduce((sum, r) => sum + (r.available_count || 0), 0), [resources])
+    const activeCount = useMemo(() => resources.filter(r => r.is_active).length, [resources])
+    const inactiveCount = resources.length - activeCount
+    const categoryCount = useMemo(() => new Set(resources.map(r => r.resource_type)).size, [resources])
+
+    const hasActiveFilters = typeFilter !== 'all' || statusFilter !== 'all' || search.trim() !== ''
+    const resetFilters = () => {
+        setTypeFilter('all')
+        setStatusFilter('all')
+        setSearch('')
+    }
 
     const stats = [
-        { label: 'Resources', value: resources.length, icon: 'building', bg: '#ede9fe', color: '#7c3aed' },
-        { label: 'Total Units', value: totalUnits, icon: 'grid-3x3-gap', bg: '#dbeafe', color: '#2563eb' },
-        { label: 'Units Available', value: totalAvailable, icon: 'check2-circle', bg: '#d1fae5', color: '#059669' },
-        { label: 'Active Resources', value: activeCount, icon: 'check-circle', bg: '#fef3c7', color: '#d97706' },
+        {
+            key: 'all',
+            label: 'Total Resources',
+            sublabel: `${totalUnits} total units`,
+            value: resources.length,
+            icon: 'building',
+            bg: '#ede9fe',
+            color: '#7c3aed',
+            active: statusFilter === 'all' && typeFilter === 'all',
+            onClick: resetFilters,
+        },
+        {
+            key: 'active',
+            label: 'Available / Active',
+            sublabel: `${totalAvailable} units available`,
+            value: activeCount,
+            icon: 'check2-circle',
+            bg: '#d1fae5',
+            color: '#059669',
+            active: statusFilter === 'active',
+            onClick: () => setStatusFilter(prev => prev === 'active' ? 'all' : 'active'),
+        },
+        {
+            key: 'inactive',
+            label: 'Unavailable / Inactive',
+            sublabel: `${Math.max(0, totalUnits - totalAvailable)} units unavailable`,
+            value: inactiveCount,
+            icon: 'tools',
+            bg: '#fee2e2',
+            color: '#dc2626',
+            active: statusFilter === 'inactive',
+            onClick: () => setStatusFilter(prev => prev === 'inactive' ? 'all' : 'inactive'),
+        },
+        {
+            key: 'capacity',
+            label: 'Categories & Capacity',
+            sublabel: `${totalUnits} total unit capacity`,
+            value: categoryCount,
+            icon: 'grid-3x3-gap',
+            bg: '#dbeafe',
+            color: '#2563eb',
+            active: false,
+            onClick: () => setTypeFilter('all'),
+        },
     ]
 
     return (
         <AuthenticatedLayout>
             <Head title="Resource Management - Master Timetable" />
 
-            <FlashAlert />
+            <FlashAlert message={props.flash?.success} />
+            <FlashAlert message={props.flash?.error} variant="danger" />
 
-            {/* Summary Stats */}
-            <Row className="mb-4">
+            {/* Page Header */}
+            <div className="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
+                <div>
+                    <h4 className="mb-1 fw-bold">
+                        <i className="bi bi-box-seam me-2 text-primary"></i>
+                        Campus Resources Management
+                    </h4>
+                    <p className="text-muted small mb-0">
+                        Manage auditoriums, smart rooms, equipment inventory, and unit availability across campus.
+                    </p>
+                </div>
+                <div className="d-flex align-items-center gap-2">
+                    {hasActiveFilters && (
+                        <Button variant="outline-secondary" size="sm" onClick={resetFilters}>
+                            <i className="bi bi-x-circle me-1"></i>Reset Filters
+                        </Button>
+                    )}
+                    <Button onClick={openCreate}>
+                        <i className="bi bi-plus-lg me-1"></i>Add Resource
+                    </Button>
+                </div>
+            </div>
+
+            {/* Clickable KPI Summary Stats */}
+            <Row className="mb-4 g-3">
                 {stats.map(s => (
-                    <Col md={3} key={s.label}>
-                        <Card className="stat-card text-center mb-3 mb-md-0">
+                    <Col xs={6} md={3} key={s.key}>
+                        <Card
+                            className={`stat-card text-center h-100 ${s.active ? 'border-primary shadow-sm' : ''}`}
+                            style={{
+                                cursor: 'pointer',
+                                transition: 'transform 150ms ease, box-shadow 150ms ease',
+                                ...(s.active ? { outline: '2px solid #4f46e5', background: '#f8faff' } : {}),
+                            }}
+                            onClick={s.onClick}
+                            role="button"
+                            title={`Filter by ${s.label}`}
+                        >
                             <Card.Body>
                                 <div className="stat-icon" style={{ background: s.bg, color: s.color }}>
                                     <i className={`bi bi-${s.icon}`}></i>
                                 </div>
                                 <div className="stat-value">{s.value}</div>
-                                <div className="stat-label">{s.label}</div>
+                                <div className="stat-label fw-semibold">{s.label}</div>
+                                <div className="text-muted" style={{ fontSize: '11.5px' }}>{s.sublabel}</div>
                             </Card.Body>
                         </Card>
                     </Col>
@@ -122,14 +239,64 @@ export default function ManageResources() {
 
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">
-                            <i className="bi bi-box-seam me-2 text-muted"></i>
-                            Campus Resources Management
-                        </h5>
-                        <Button onClick={openCreate}>
-                            <i className="bi bi-plus-lg me-1"></i>Add Resource
-                        </Button>
+                    {/* Filter Toolbar */}
+                    <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-3 border-bottom">
+                        <div className="d-flex flex-wrap align-items-center gap-1">
+                            <Button
+                                size="sm"
+                                variant={typeFilter === 'all' ? 'primary' : 'outline-secondary'}
+                                className="rounded-pill"
+                                onClick={() => setTypeFilter('all')}
+                            >
+                                All Types <Badge bg={typeFilter === 'all' ? 'light' : 'secondary'} text={typeFilter === 'all' ? 'dark' : undefined} pill className="ms-1">{resources.length}</Badge>
+                            </Button>
+                            {availableTypes.map(t => (
+                                <Button
+                                    key={t.value}
+                                    size="sm"
+                                    variant={typeFilter === t.value ? 'primary' : 'outline-secondary'}
+                                    className="rounded-pill"
+                                    onClick={() => setTypeFilter(prev => prev === t.value ? 'all' : t.value)}
+                                >
+                                    <i className={`bi bi-${t.icon} me-1`}></i>
+                                    {t.label}
+                                    <Badge bg={typeFilter === t.value ? 'light' : 'secondary'} text={typeFilter === t.value ? 'dark' : undefined} pill className="ms-1">{t.count}</Badge>
+                                </Button>
+                            ))}
+                        </div>
+
+                        <div className="d-flex flex-wrap align-items-center gap-2">
+                            <Form.Select
+                                size="sm"
+                                style={{ width: 'auto', minWidth: '175px' }}
+                                value={statusFilter}
+                                onChange={(e) => setStatusFilter(e.target.value)}
+                                aria-label="Filter by availability"
+                            >
+                                <option value="all">All Status & Availability</option>
+                                <option value="active">Active Only</option>
+                                <option value="inactive">Inactive Only</option>
+                                <option value="available">Has Available Units</option>
+                                <option value="unavailable">No Available Units (0)</option>
+                            </Form.Select>
+
+                            <InputGroup size="sm" style={{ width: '230px' }}>
+                                <InputGroup.Text className="bg-white">
+                                    <i className="bi bi-search text-muted"></i>
+                                </InputGroup.Text>
+                                <Form.Control
+                                    type="text"
+                                    placeholder="Search resources..."
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                />
+                                {search && (
+                                    <Button variant="outline-secondary" onClick={() => setSearch('')}>
+                                        <i className="bi bi-x"></i>
+                                    </Button>
+                                )}
+                            </InputGroup>
+                        </div>
                     </div>
 
                     {Object.entries(groupedByType).map(([type, items]) => {
@@ -143,56 +310,81 @@ export default function ManageResources() {
                                     >
                                         <i className={`bi bi-${meta.icon}`}></i>
                                     </span>
-                                    <span className="text-muted">{meta.label}</span>
+                                    <span className="fw-semibold">{meta.label}</span>
                                     <Badge bg="secondary" pill className="ms-1">{items.length}</Badge>
                                 </h6>
-                                <Table responsive hover size="sm">
-                                    <thead>
+                                <Table responsive hover size="sm" className="align-middle">
+                                    <thead className="table-light">
                                         <tr>
                                             <th>Name</th>
                                             <th>Description</th>
                                             <th>Units</th>
                                             <th>Available</th>
                                             <th>Status</th>
-                                            <th>Actions</th>
+                                            <th className="text-end">Actions</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {items.map((resource) => (
-                                            <tr key={resource.id}>
-                                                <td><strong>{resource.name}</strong></td>
-                                                <td>{resource.description || '-'}</td>
-                                                <td>{resource.units_count}</td>
-                                                <td>
-                                                    <Badge bg="success" pill>{resource.available_count}</Badge>
-                                                </td>
-                                                <td>
-                                                    {resource.is_active ? (
-                                                        <Badge bg="success">Active</Badge>
-                                                    ) : (
-                                                        <Badge bg="danger">Inactive</Badge>
-                                                    )}
-                                                </td>
-                                                <td>
-                                                    <div className="d-flex gap-1">
-                                                        <Button size="sm" variant="outline-primary" title="Edit" onClick={() => openEdit(resource)}>
-                                                            <i className="bi bi-pencil-square"></i>
-                                                        </Button>
-                                                        <Button size="sm" variant="outline-danger" title="Delete" onClick={() => handleDelete(resource)}>
-                                                            <i className="bi bi-trash"></i>
-                                                        </Button>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        ))}
+                                        {items.map((resource) => {
+                                            const avail = resource.available_count || 0
+                                            const total = resource.units_count || 0
+                                            const availBadge = avail === 0 ? 'danger' : avail < total ? 'warning' : 'success'
+                                            return (
+                                                <tr key={resource.id}>
+                                                    <td>
+                                                        <div className="fw-semibold">{resource.name}</div>
+                                                    </td>
+                                                    <td className="text-muted small">{resource.description || <span className="fst-italic">No description</span>}</td>
+                                                    <td>
+                                                        <Badge bg="light" text="dark" className="border">
+                                                            {total} {total === 1 ? 'unit' : 'units'}
+                                                        </Badge>
+                                                    </td>
+                                                    <td>
+                                                        <Badge bg={availBadge} text={availBadge === 'warning' ? 'dark' : undefined} pill>
+                                                            {avail} / {total}
+                                                        </Badge>
+                                                    </td>
+                                                    <td>
+                                                        {resource.is_active ? (
+                                                            <Badge bg="success">
+                                                                <i className="bi bi-check-circle me-1"></i>Active
+                                                            </Badge>
+                                                        ) : (
+                                                            <Badge bg="danger">
+                                                                <i className="bi bi-x-circle me-1"></i>Inactive
+                                                            </Badge>
+                                                        )}
+                                                    </td>
+                                                    <td className="text-end">
+                                                        <div className="d-inline-flex gap-1">
+                                                            <Button size="sm" variant="outline-primary" title="Edit" onClick={() => openEdit(resource)}>
+                                                                <i className="bi bi-pencil-square"></i>
+                                                            </Button>
+                                                            <Button size="sm" variant="outline-danger" title="Delete" onClick={() => handleDelete(resource)}>
+                                                                <i className="bi bi-trash"></i>
+                                                            </Button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            )
+                                        })}
                                     </tbody>
                                 </Table>
                             </div>
                         )
                     })}
 
-                    {resources.length === 0 && (
+                    {resources.length === 0 ? (
                         <Alert variant="info" className="mb-0">No resources found. Click "Add Resource" to create one.</Alert>
+                    ) : filteredResources.length === 0 && (
+                        <Alert variant="light" className="border text-center mb-0 py-4">
+                            <i className="bi bi-funnel text-muted fs-4 d-block mb-2"></i>
+                            <div className="fw-semibold mb-1">No resources match the current filters</div>
+                            <Button size="sm" variant="outline-primary" onClick={resetFilters}>
+                                Clear Filters
+                            </Button>
+                        </Alert>
                     )}
                 </Card.Body>
             </Card>

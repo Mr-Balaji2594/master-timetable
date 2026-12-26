@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Employee;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -22,8 +23,19 @@ class ProfileController extends Controller
             abort(404);
         }
 
-        if ($employee && $employee->emp_id !== $user->emp_id && ! $user->isManagement()) {
-            abort(403);
+        if ($employee && $employee->emp_id !== $user->emp_id) {
+            $canView = false;
+            if ($user->isAdmin()) {
+                $canView = true;
+            } elseif ($user->isPrincipal() || $user->isVicePrincipal()) {
+                $canView = $user->canManageAccount($target);
+            } elseif ($user->actsAsHOD()) {
+                $canView = $user->canManageAccount($target)
+                    && $user->managesDepartment($target->department_id !== null ? (int) $target->department_id : null);
+            }
+            if (! $canView) {
+                abort(403, 'You are not authorized to view this profile.');
+            }
         }
 
         $target->load('department:id,name');
@@ -31,6 +43,7 @@ class ProfileController extends Controller
         return Inertia::render('Profile/Show', [
             'profile' => $target,
             'canEdit' => $target->emp_id === $user->emp_id || $user->canManageAccount($target),
+            'totpConfigured' => $target->hasTotpConfigured(),
         ]);
     }
 
@@ -69,26 +82,49 @@ class ProfileController extends Controller
             'publications.*.title' => ['nullable', 'string', 'max:250'],
             'publications.*.journal' => ['nullable', 'string', 'max:150'],
             'publications.*.year' => ['nullable', 'string', 'max:10'],
-            'publications.*.url' => ['nullable', 'url', 'max:250'],
+            'publications.*.url' => ['nullable', 'url:http,https', 'max:250'],
         ]);
 
         if ($request->hasFile('photo')) {
-            if ($target->photo_path) {
-                Storage::disk('public')->delete($target->photo_path);
+            $file = $request->file('photo');
+            $realPath = $file->getRealPath();
+
+            if (! $realPath || @getimagesize($realPath) === false) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'photo' => 'Uploaded file is not a valid JPG, PNG, or WebP image.',
+                ]);
             }
 
-            $file = $request->file('photo');
+            $oldPhoto = $target->photo_path;
+            $newPath = null;
+
             try {
-                $image = Image::read($file)->orient()->scaleDown(width: 400, height: 400);
-                $encoded = function_exists('imagewebp')
-                    ? $image->toWebp(80)
-                    : $image->toJpeg(82);
-                $ext = function_exists('imagewebp') ? 'webp' : 'jpg';
-                $path = 'profiles/' . Str::uuid() . '.' . $ext;
-                Storage::disk('public')->put($path, (string) $encoded);
-                $validated['photo_path'] = $path;
-            } catch (\Throwable) {
-                $validated['photo_path'] = $file->store('profiles', 'public');
+                $image = Image::read($realPath)->orient()->scaleDown(width: 400, height: 400);
+                try {
+                    if (function_exists('imagewebp')) {
+                        $encoded = $image->toWebp(80);
+                        $ext = 'webp';
+                    } else {
+                        $encoded = $image->toJpeg(82);
+                        $ext = 'jpg';
+                    }
+                } catch (\Throwable) {
+                    $encoded = $image->toJpeg(82);
+                    $ext = 'jpg';
+                }
+
+                $newPath = 'profiles/' . Str::uuid() . '.' . $ext;
+                Storage::disk('public')->put($newPath, (string) $encoded);
+            } catch (\Throwable $e) {
+                Log::warning('Profile image Intervention processing failed, using verified file store: ' . $e->getMessage());
+                $newPath = $file->store('profiles', 'public');
+            }
+
+            if ($newPath) {
+                $validated['photo_path'] = $newPath;
+                if ($oldPhoto && $oldPhoto !== $newPath) {
+                    Storage::disk('public')->delete($oldPhoto);
+                }
             }
         }
 
@@ -111,14 +147,29 @@ class ProfileController extends Controller
 
     public function photo(string $filename)
     {
-        $path = 'profiles/' . basename($filename);
-
-        if (! Storage::disk('public')->exists($path)) {
+        $safeName = basename($filename);
+        $ext = strtolower(pathinfo($safeName, PATHINFO_EXTENSION));
+        if (! in_array($ext, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true)) {
             abort(404);
         }
 
-        return Storage::disk('public')->response($path, null, [
-            'Cache-Control' => 'public, max-age=604800',
-        ]);
+        $path = 'profiles/' . $safeName;
+        $headers = ['X-Content-Type-Options' => 'nosniff'];
+
+        if (Storage::disk('public')->exists($path)) {
+            $baseDir = realpath(Storage::disk('public')->path('profiles'));
+            $fullPath = realpath(Storage::disk('public')->path($path));
+            if ($baseDir && $fullPath && str_starts_with($fullPath, $baseDir . DIRECTORY_SEPARATOR)) {
+                return response()->file($fullPath, $headers);
+            }
+        }
+
+        $publicDir = realpath(public_path('storage/profiles'));
+        $publicFallback = realpath(public_path('storage/profiles/' . $safeName));
+        if ($publicDir && $publicFallback && is_file($publicFallback) && str_starts_with($publicFallback, $publicDir . DIRECTORY_SEPARATOR)) {
+            return response()->file($publicFallback, $headers);
+        }
+
+        abort(404);
     }
 }

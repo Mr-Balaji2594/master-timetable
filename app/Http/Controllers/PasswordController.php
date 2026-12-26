@@ -27,10 +27,11 @@ class PasswordController extends Controller
             return redirect()->back()->withErrors(['current_password' => 'Current password is incorrect']);
         }
 
-        $user->update([
+        $user->forceFill([
             'password' => Hash::make($data['new_password']),
             'must_change_password' => false,
-        ]);
+            'remember_token' => null,
+        ])->save();
 
         // New session id, old session destroyed: a stolen pre-change cookie
         // no longer maps onto a valid session.

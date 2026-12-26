@@ -1,12 +1,19 @@
 import { Head, Link, useForm, usePage } from "@inertiajs/react";
-import { useState } from "react";
-import { Alert, Button, Form } from "react-bootstrap";
+import { useEffect, useState } from "react";
+import { Alert, Badge, Button, Form } from "react-bootstrap";
 import GuestLayout from "../../Layouts/Guest";
 
 export default function ForgotPassword() {
     const { flash } = usePage().props;
     const [step, setStep] = useState("request"); // 'request' | 'verify'
     const [showPassword, setShowPassword] = useState(false);
+    const [resendCooldown, setResendCooldown] = useState(0);
+
+    useEffect(() => {
+        if (resendCooldown <= 0) return;
+        const timer = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+        return () => clearTimeout(timer);
+    }, [resendCooldown]);
 
     const requestForm = useForm({
         email: "",
@@ -19,18 +26,33 @@ export default function ForgotPassword() {
         password_confirmation: "",
     });
 
+    const pwd = resetForm.data.password || "";
+    const pwdChecks = [
+        { label: "8+ chars", ok: pwd.length >= 8 },
+        { label: "Letter", ok: /[A-Za-z]/.test(pwd) },
+        { label: "Number", ok: /\d/.test(pwd) },
+        { label: "Special", ok: /[^A-Za-z0-9]/.test(pwd) },
+    ];
+    const pwdMatch =
+        resetForm.data.password_confirmation.length > 0 &&
+        pwd === resetForm.data.password_confirmation;
+
     const submitOtpRequest = (e) => {
         e.preventDefault();
         requestForm.post("/forgot-password", {
             onSuccess: () => {
                 resetForm.setData("email", requestForm.data.email);
+                setResendCooldown(30);
                 setStep("verify");
             },
         });
     };
 
     const resendOtp = () => {
-        requestForm.post("/forgot-password");
+        if (resendCooldown > 0) return;
+        requestForm.post("/forgot-password", {
+            onSuccess: () => setResendCooldown(30),
+        });
     };
 
     const submitOtpReset = (e) => {
@@ -56,11 +78,20 @@ export default function ForgotPassword() {
                             ? "Reset Password"
                             : "Verify Email OTP"}
                     </h3>
-                    <p className="login-subtitle">
+                    <p className="login-subtitle mb-2">
                         {step === "request"
                             ? "Enter your registered email to receive a 6-digit OTP"
                             : `Enter the 6-digit OTP sent to ${resetForm.data.email}`}
                     </p>
+                    <div className="d-flex justify-content-center align-items-center gap-2 small">
+                        <Badge bg={step === "request" ? "primary" : "success"}>
+                            {step === "verify" ? "✓ " : ""}1. Registered Email
+                        </Badge>
+                        <i className="bi bi-arrow-right text-muted"></i>
+                        <Badge bg={step === "verify" ? "primary" : "secondary"}>
+                            2. OTP &amp; New Password
+                        </Badge>
+                    </div>
                 </div>
 
                 {flash?.success && (
@@ -74,7 +105,8 @@ export default function ForgotPassword() {
                     </Alert>
                 )}
 
-                {(requestForm.errors.email ||
+                {(flash?.error ||
+                    requestForm.errors.email ||
                     resetForm.errors.email ||
                     resetForm.errors.otp) && (
                     <Alert
@@ -86,7 +118,8 @@ export default function ForgotPassword() {
                         <div>
                             {requestForm.errors.email ||
                                 resetForm.errors.email ||
-                                resetForm.errors.otp}
+                                resetForm.errors.otp ||
+                                flash?.error}
                         </div>
                     </Alert>
                 )}
@@ -212,9 +245,19 @@ export default function ForgotPassword() {
                                     {resetForm.errors.password}
                                 </div>
                             )}
-                            <Form.Text className="text-muted">
-                                Min 8 characters with a letter, number, and special character.
-                            </Form.Text>
+                            <div className="d-flex flex-wrap gap-2 mt-2">
+                                {pwdChecks.map((c) => (
+                                    <span
+                                        key={c.label}
+                                        className={`small ${c.ok ? "text-success fw-semibold" : "text-muted"}`}
+                                    >
+                                        <i
+                                            className={`bi ${c.ok ? "bi-check-circle-fill" : "bi-circle"} me-1`}
+                                        ></i>
+                                        {c.label}
+                                    </span>
+                                ))}
+                            </div>
                         </Form.Group>
 
                         <Form.Group className="mb-4">
@@ -235,9 +278,21 @@ export default function ForgotPassword() {
                                 placeholder="Confirm new password"
                                 autoComplete="new-password"
                                 isInvalid={
-                                    !!resetForm.errors.password_confirmation
+                                    !!resetForm.errors.password_confirmation ||
+                                    (resetForm.data.password_confirmation.length > 0 && !pwdMatch)
                                 }
                             />
+                            {resetForm.errors.password_confirmation && (
+                                <div className="invalid-feedback d-block">
+                                    {resetForm.errors.password_confirmation}
+                                </div>
+                            )}
+                            {resetForm.data.password_confirmation.length > 0 && (
+                                <div className={`small mt-1 ${pwdMatch ? "text-success" : "text-danger"}`}>
+                                    <i className={`bi ${pwdMatch ? "bi-check-circle-fill" : "bi-x-circle"} me-1`}></i>
+                                    {pwdMatch ? "Passwords match" : "Passwords do not match"}
+                                </div>
+                            )}
                         </Form.Group>
 
                         <Button
@@ -264,14 +319,21 @@ export default function ForgotPassword() {
                                 type="button"
                                 className="btn btn-link btn-sm p-0 text-decoration-none"
                                 onClick={resendOtp}
-                                disabled={requestForm.processing}
+                                disabled={requestForm.processing || resendCooldown > 0}
                             >
-                                Resend OTP
+                                {resendCooldown > 0
+                                    ? `Resend OTP (${resendCooldown}s)`
+                                    : "Resend OTP"}
                             </button>
+                            <span className="text-muted">Valid for 10 mins</span>
                             <button
                                 type="button"
                                 className="btn btn-link btn-sm p-0 text-decoration-none text-muted"
-                                onClick={() => setStep("request")}
+                                onClick={() => {
+                                    requestForm.clearErrors();
+                                    resetForm.clearErrors();
+                                    setStep("request");
+                                }}
                             >
                                 Change email
                             </button>

@@ -5,19 +5,18 @@ import Select2 from '../../Components/Select2'
 import DataTable from '../../Components/DataTable'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
 
-const actionOptions = [
-    'created', 'updated', 'deleted', 'login', 'logout', 'password_reset', 'status_change',
-    'lesson_plan_create', 'lesson_plan_update', 'lesson_plan_delete',
-    'lesson_plan_hod_approve', 'lesson_plan_principal_approve', 'lesson_plan_reject',
-    'lesson_plan_bulk_hod_approve', 'lesson_plan_bulk_principal_approve', 'lesson_plan_bulk_reject',
-    'leave_balance_update', 'leave_balance_reset', 'login_attempts_reset',
-    'lesson_report_export', 'export', 'employee_create', 'employee_update', 'employee_delete',
-    'employee_status_change', 'employee_password_reset',
-]
+const FILTER_KEYS = ['emp_id', 'action', 'from_date', 'to_date', 'per_page']
 
-const FILTER_KEYS = ['emp_id', 'action', 'from_date', 'to_date']
+const actionBadgeVariant = (action) => {
+    const a = String(action || '').toLowerCase()
+    if (a.includes('delete') || a.includes('reject') || a.includes('blocked') || a.includes('locked')) return 'danger'
+    if (a.includes('create') || a.includes('approve') || a === 'login' || a.includes('promote') || a.includes('import')) return 'success'
+    if (a.includes('update') || a.includes('reset') || a.includes('status')) return 'warning'
+    if (a.includes('export') || a.includes('otp')) return 'info'
+    return 'secondary'
+}
 
-export default function Index({ logs, filters = {} }) {
+export default function Index({ logs, filters = {}, perPage = 25, actions = [], summary = {} }) {
     const items = logs?.data ?? []
     const total = logs?.total ?? 0
     const from = logs?.from ?? 0
@@ -29,8 +28,11 @@ export default function Index({ logs, filters = {} }) {
     const emit = (patch) => {
         const next = {}
         FILTER_KEYS.forEach(k => {
-            const value = k in patch ? patch[k] : (filters[k] ?? '')
-            if (value) next[k] = value
+            const current = k === 'per_page' ? String(perPage) : (filters[k] ?? '')
+            const value = k in patch ? patch[k] : current
+            if (value && !(k === 'per_page' && String(value) === '25')) {
+                next[k] = value
+            }
         })
         router.get('/audit-log', next, { preserveState: true, preserveScroll: true })
     }
@@ -41,44 +43,145 @@ export default function Index({ logs, filters = {} }) {
 
     const handleSearch = () => emit({ emp_id: empIdInput.trim() })
 
+    const clearFilters = () => {
+        setEmpIdInput('')
+        router.get('/audit-log', {}, { preserveState: true, preserveScroll: true })
+    }
+
+    const hasFilters = Boolean(filters.emp_id || filters.action || filters.from_date || filters.to_date)
+
     const actionLabel = (a) => a?.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) || '-'
 
     return (
         <AuthenticatedLayout>
             <Head title="Audit Log - Master Timetable" />
 
+            <Row className="g-3 mb-3">
+                <Col sm={6} lg={3}>
+                    <Card className="h-100">
+                        <Card.Body className="d-flex justify-content-between align-items-center py-3">
+                            <div>
+                                <div className="text-muted small fw-semibold text-uppercase" style={{ fontSize: '0.72rem' }}>Total Events</div>
+                                <div className="fs-4 fw-bold">{(summary.total ?? total).toLocaleString()}</div>
+                            </div>
+                            <span className="rounded-3 d-inline-flex align-items-center justify-content-center" style={{ width: 40, height: 40, background: '#eef2ff', color: '#4f46e5' }}>
+                                <i className="bi bi-journal-text fs-5"></i>
+                            </span>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col sm={6} lg={3}>
+                    <Card className="h-100">
+                        <Card.Body className="d-flex justify-content-between align-items-center py-3">
+                            <div>
+                                <div className="text-muted small fw-semibold text-uppercase" style={{ fontSize: '0.72rem' }}>Today</div>
+                                <div className="fs-4 fw-bold">{(summary.today ?? 0).toLocaleString()}</div>
+                            </div>
+                            <span className="rounded-3 d-inline-flex align-items-center justify-content-center" style={{ width: 40, height: 40, background: '#ecfdf5', color: '#10b981' }}>
+                                <i className="bi bi-calendar-check fs-5"></i>
+                            </span>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col sm={6} lg={3}>
+                    <Card className="h-100">
+                        <Card.Body className="d-flex justify-content-between align-items-center py-3">
+                            <div>
+                                <div className="text-muted small fw-semibold text-uppercase" style={{ fontSize: '0.72rem' }}>Logins Logged</div>
+                                <div className="fs-4 fw-bold">{(summary.logins ?? 0).toLocaleString()}</div>
+                            </div>
+                            <span className="rounded-3 d-inline-flex align-items-center justify-content-center" style={{ width: 40, height: 40, background: '#ecfeff', color: '#0891b2' }}>
+                                <i className="bi bi-box-arrow-in-right fs-5"></i>
+                            </span>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col sm={6} lg={3}>
+                    <Card className="h-100">
+                        <Card.Body className="d-flex justify-content-between align-items-center py-3">
+                            <div>
+                                <div className="text-muted small fw-semibold text-uppercase" style={{ fontSize: '0.72rem' }}>Security / Deletes</div>
+                                <div className="fs-4 fw-bold">{(summary.critical ?? 0).toLocaleString()}</div>
+                            </div>
+                            <span className="rounded-3 d-inline-flex align-items-center justify-content-center" style={{ width: 40, height: 40, background: '#fef2f2', color: '#ef4444' }}>
+                                <i className="bi bi-shield-exclamation fs-5"></i>
+                            </span>
+                        </Card.Body>
+                    </Card>
+                </Col>
+            </Row>
+
             <Card>
                 <Card.Body>
-                    <h5 className="mb-3">Audit Log</h5>
+                    <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                        <div>
+                            <h5 className="mb-0">Audit Log</h5>
+                            <small className="text-muted">System activity, authentication, and approval trail</small>
+                        </div>
+                        <div className="d-flex align-items-center gap-2">
+                            {hasFilters && (
+                                <Button size="sm" variant="outline-secondary" onClick={clearFilters}>
+                                    <i className="bi bi-x-circle me-1"></i>Clear Filters
+                                </Button>
+                            )}
+                            <Form.Select
+                                size="sm"
+                                style={{ width: 'auto' }}
+                                value={perPage}
+                                onChange={e => emit({ per_page: e.target.value })}
+                                aria-label="Rows per page"
+                            >
+                                <option value="25">25 / page</option>
+                                <option value="50">50 / page</option>
+                                <option value="100">100 / page</option>
+                            </Form.Select>
+                        </div>
+                    </div>
+
                     <Row className="mb-3 g-2">
                         <Col md={3}>
                             <Form.Control
                                 type="text"
-                                placeholder="Search Emp ID / Name"
+                                placeholder="Search Emp ID, Name, or Details..."
                                 value={empIdInput}
                                 onChange={e => setEmpIdInput(e.target.value)}
                                 onKeyDown={e => e.key === 'Enter' && handleSearch()}
                             />
                         </Col>
                         <Col md={3}>
-                            <Select2 value={filters.action || ''} onChange={v => emit({ action: v })}
-                                options={actionOptions.map(a => ({ value: a, label: a.replace(/_/g, ' ') }))} placeholder="All Actions" />
+                            <Select2
+                                value={filters.action || ''}
+                                onChange={v => emit({ action: v })}
+                                options={actions.map(a => ({ value: a, label: actionLabel(a) }))}
+                                placeholder="All Actions"
+                            />
                         </Col>
                         <Col md={2}>
-                            <Form.Control type="date" value={filters.from_date || ''} max="9999-12-31" placeholder="From"
-                                onChange={e => emit({ from_date: e.target.value })} />
+                            <Form.Control
+                                type="date"
+                                value={filters.from_date || ''}
+                                max="9999-12-31"
+                                title="From date"
+                                onChange={e => emit({ from_date: e.target.value })}
+                            />
                         </Col>
                         <Col md={2}>
-                            <Form.Control type="date" value={filters.to_date || ''} max="9999-12-31" placeholder="To"
-                                onChange={e => emit({ to_date: e.target.value })} />
+                            <Form.Control
+                                type="date"
+                                value={filters.to_date || ''}
+                                max="9999-12-31"
+                                title="To date"
+                                onChange={e => emit({ to_date: e.target.value })}
+                            />
                         </Col>
-                        <Col md={2}>
-                            <Button variant="outline-primary" onClick={handleSearch}>
+                        <Col md={2} className="d-grid">
+                            <Button variant="primary" onClick={handleSearch}>
                                 <i className="bi bi-search me-1"></i>Search
                             </Button>
                         </Col>
                     </Row>
-                    <DataTable data={items} searchable={false} showEntries={false} showInfo={false} pageSize={items.length ? items.length : 25} columns={[
+
+                    <DataTable data={items} searchable={false} showEntries={false} showInfo={false} pageSize={items.length ? items.length : perPage} columns={[
                         { header: 'Date/Time', accessorKey: 'created_at', cell: ({ getValue }) => <span style={{ whiteSpace: 'nowrap' }}>{getValue()}</span> },
                         { header: 'User', id: 'user_display', cell: ({ row }) => {
                             const u = row.original.user
@@ -87,16 +190,17 @@ export default function Index({ logs, filters = {} }) {
                                     {u.name}
                                     <span className="text-muted ms-1 small" style={{ fontFamily: 'monospace' }}>({u.emp_id})</span>
                                 </>
-                            ) : 'System'
+                            ) : (row.original.emp_id || 'System')
                         } },
-                        { header: 'Action', accessorKey: 'action', cell: ({ getValue }) => <Badge bg="secondary" style={{ fontSize: '11px' }}>{actionLabel(getValue())}</Badge> },
+                        { header: 'Action', accessorKey: 'action', cell: ({ getValue }) => (
+                            <Badge bg={actionBadgeVariant(getValue())} style={{ fontSize: '11px' }}>
+                                {actionLabel(getValue())}
+                            </Badge>
+                        ) },
                         { header: 'Details', accessorKey: 'details', cell: ({ getValue }) => (
-                            <span title={getValue() || ''} style={{ maxWidth: 300, display: 'inline-block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getValue()}</span>
+                            <span title={getValue() || ''} style={{ maxWidth: 320, display: 'inline-block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getValue() || '-'}</span>
                         ) },
                         { header: 'IP Address', accessorKey: 'ip_address', cell: ({ getValue }) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{getValue() || '-'}</span> },
-                        { header: 'User Agent', accessorKey: 'user_agent', cell: ({ getValue }) => (
-                            <span title={getValue() || ''} style={{ maxWidth: 220, display: 'inline-block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getValue() || '-'}</span>
-                        ) },
                         { header: 'View', id: 'view', enableSorting: false, enableColumnFilter: false, cell: ({ row }) => (
                             <Button size="sm" variant="outline-secondary" onClick={() => setDetail(row.original)} title="View all details">
                                 <i className="bi bi-eye"></i>
@@ -129,7 +233,7 @@ export default function Index({ logs, filters = {} }) {
                 </Card.Body>
             </Card>
 
-            <Modal show={!!detail} onHide={() => setDetail(null)} size="lg">
+            <Modal show={!!detail} onHide={() => setDetail(null)} size="lg" centered>
                 <Modal.Header closeButton><Modal.Title>Audit Log Details</Modal.Title></Modal.Header>
                 <Modal.Body>
                     {detail && (
@@ -141,7 +245,11 @@ export default function Index({ logs, filters = {} }) {
                                 </Col>
                                 <Col md={6} className="pb-2">
                                     <div className="text-muted small">Action</div>
-                                    <div className="fw-semibold"><Badge bg="secondary" style={{ fontSize: '11px' }}>{actionLabel(detail.action)}</Badge></div>
+                                    <div className="fw-semibold">
+                                        <Badge bg={actionBadgeVariant(detail.action)} style={{ fontSize: '11px' }}>
+                                            {actionLabel(detail.action)}
+                                        </Badge>
+                                    </div>
                                 </Col>
                                 <Col md={6} className="pb-2">
                                     <div className="text-muted small">User</div>
@@ -167,7 +275,7 @@ export default function Index({ logs, filters = {} }) {
                             <p className="text-muted" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.details || 'No details.'}</p>
                             <hr />
                             <div className="mb-2"><strong>User Agent</strong></div>
-                            <p className="text-muted small" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.user_agent || '-'}</p>
+                            <p className="text-muted small mb-0" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{detail.user_agent || '-'}</p>
                         </>
                     )}
                 </Modal.Body>

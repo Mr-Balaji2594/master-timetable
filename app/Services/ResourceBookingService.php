@@ -7,6 +7,7 @@ use App\Models\BookingRequestItem;
 use App\Models\ResourceUnit;
 use App\Models\Employee;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -57,6 +58,81 @@ class ResourceBookingService
     }
 
     /**
+     * Automatically release overdue booking items, expire overdue pending requests,
+     * mark overdue approved requests as completed, and free resource units
+     * once their booking_end time has passed.
+     */
+    public static function releaseExpiredBookings(): int
+    {
+        $tz = (string) setting('timezone', config('app.timezone', 'Asia/Kolkata'));
+        $now = Carbon::now($tz);
+        $nowStr = $now->format('Y-m-d H:i:s');
+        $releasedUnits = 0;
+
+        DB::transaction(function () use ($now, $nowStr, &$releasedUnits) {
+            BookingRequestItem::whereIn('status', ['pending', 'allocated'])
+                ->where('booking_end', '<=', $nowStr)
+                ->update([
+                    'status' => 'released',
+                    'updated_at' => $now,
+                ]);
+
+            // Expire overdue pending_approval requests whose booking window or expires_at has passed.
+            BookingRequest::where('status', 'pending_approval')
+                ->where(function ($q) use ($nowStr) {
+                    $q->where(function ($inner) use ($nowStr) {
+                        $inner->has('items')
+                            ->whereDoesntHave('items', fn ($w) => $w->where('booking_end', '>', $nowStr));
+                    })->orWhere(function ($inner) use ($nowStr) {
+                        $inner->whereNotNull('expires_at')
+                            ->where('expires_at', '<=', $nowStr);
+                    });
+                })
+                ->update([
+                    'status' => 'expired',
+                    'remarks' => DB::raw("COALESCE(NULLIF(remarks, ''), 'Automatically expired — booking date/time passed.')"),
+                    'updated_at' => $now,
+                ]);
+
+            BookingRequest::where('status', 'approved')
+                ->whereDoesntHave('items', fn ($q) => $q->where('booking_end', '>', $nowStr))
+                ->update([
+                    'status' => 'completed',
+                    'completed_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+            $releasedUnits = ResourceUnit::where('status', 'booked')
+                ->whereNotExists(function ($q) use ($nowStr) {
+                    $q->select(DB::raw(1))
+                        ->from('booking_request_items')
+                        ->whereColumn('booking_request_items.resource_unit_id', 'resource_units.id')
+                        ->whereIn('booking_request_items.status', ['pending', 'allocated'])
+                        ->where('booking_request_items.booking_end', '>', $nowStr);
+                })
+                ->update([
+                    'status' => 'available',
+                    'updated_at' => $now,
+                ]);
+        });
+
+        return $releasedUnits;
+    }
+
+    /**
+     * On-demand release with a short 5-second throttle so overdue bookings clear immediately
+     * when users open or submit bookings.
+     */
+    public static function releaseExpiredBookingsIfNeeded(): void
+    {
+        if (! Cache::add('resource_booking.auto_release', true, 5)) {
+            return;
+        }
+
+        self::releaseExpiredBookings();
+    }
+
+    /**
      * Check for time conflicts with existing bookings.
      * Two bookings overlap if: new_start < existing_end AND new_end > existing_start
      *
@@ -68,23 +144,24 @@ class ResourceBookingService
      */
     protected function checkTimeConflicts(array $resourceIds, string $date, string $startTime, string $endTime)
     {
-        // Parse the datetime
+        $unitIds = array_values(array_unique(array_map('intval', $resourceIds)));
+        if ($unitIds === []) {
+            return;
+        }
+
         $startDt = Carbon::parse($date . ' ' . $startTime);
         $endDt = Carbon::parse($date . ' ' . $endTime);
 
-        foreach ($resourceIds as $resourceId) {
-            // Check for overlapping bookings on the same resource unit
-            $conflicts = BookingRequestItem::where('resource_unit_id', $resourceId)
-                ->where('status', 'pending')
-                ->where('booking_start', '<', $endDt)
-                ->where('booking_end', '>', $startDt)
-                ->exists();
+        $conflict = BookingRequestItem::whereIn('resource_unit_id', $unitIds)
+            ->whereIn('status', ['pending', 'allocated'])
+            ->where('booking_start', '<', $endDt)
+            ->where('booking_end', '>', $startDt)
+            ->first(['resource_unit_id']);
 
-            if ($conflicts) {
-                throw new \Exception(
-                    "Resource unit ID $resourceId has a time conflict with an existing booking for $date $startTime-$endTime"
-                );
-            }
+        if ($conflict) {
+            throw new \Exception(
+                "Resource unit ID {$conflict->resource_unit_id} has a time conflict with an existing booking for {$date} {$startTime}-{$endTime}"
+            );
         }
     }
 

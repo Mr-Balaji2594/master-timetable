@@ -138,14 +138,12 @@ const styles = StyleSheet.create({
         color: TEXT_PRIMARY,
     },
     periodCol: {
-        width: "17.6%",
         padding: "6 4",
         borderRightWidth: 1,
         borderRightColor: BORDER_COLOR,
         justifyContent: "center",
     },
     lastPeriodCol: {
-        width: "17.6%",
         padding: "6 4",
         justifyContent: "center",
     },
@@ -160,22 +158,26 @@ const styles = StyleSheet.create({
         borderRightColor: "#6366f1",
     },
     headerPeriodCell: {
-        width: "17.6%",
-        padding: "8 4",
+        padding: "7 4",
         fontWeight: "bold",
         textAlign: "center",
         color: "#fff",
-        fontSize: 10,
+        fontSize: 9.5,
         borderRightWidth: 1,
         borderRightColor: "#6366f1",
     },
     headerLastPeriodCell: {
-        width: "17.6%",
-        padding: "8 4",
+        padding: "7 4",
         fontWeight: "bold",
         textAlign: "center",
         color: "#fff",
-        fontSize: 10,
+        fontSize: 9.5,
+    },
+    headerPeriodTime: {
+        fontSize: 6,
+        fontWeight: "normal",
+        color: "#e0e7ff",
+        marginTop: 2,
     },
     subject: {
         fontWeight: "bold",
@@ -197,6 +199,23 @@ const styles = StyleSheet.create({
         fontSize: 7,
         textAlign: "center",
         marginTop: 6,
+    },
+    splitBadge: {
+        fontSize: 5.5,
+        fontWeight: "bold",
+        color: "#92400e",
+        backgroundColor: "#fef3c7",
+        borderWidth: 0.5,
+        borderColor: "#f59e0b",
+        textAlign: "center",
+        padding: "1 4",
+        marginBottom: 3,
+        borderRadius: 2,
+    },
+    roomText: {
+        fontSize: 6,
+        color: "#4f46e5",
+        marginTop: 1,
     },
     combinedBadge: {
         fontSize: 5.5,
@@ -227,7 +246,7 @@ const styles = StyleSheet.create({
     signatureSection: {
         flexDirection: "row",
         justifyContent: "space-between",
-        marginTop: 80,
+        marginTop: 48,
         paddingHorizontal: 10,
     },
     signatureBlock: {
@@ -261,8 +280,10 @@ export default function TimetablePDF({
     employee,
     className,
     periods = [1, 2, 3, 4, 5, 6],
+    periodTimingsMap = {},
     institutionName = "Master Timetable",
 }) {
+    const periodWidth = `${(88 / Math.max(1, periods.length)).toFixed(2)}%`;
     const cellMap = {};
     (slots || []).forEach((s) => {
         const key = `${s.day_of_week}-${s.period_no}`;
@@ -279,16 +300,21 @@ export default function TimetablePDF({
         minute: "2-digit",
     });
 
-    const renderSlots = (cellSlots, pno) => {
+    const renderSlots = (cellSlots) => {
         if (cellSlots.length === 0) {
             return <Text style={styles.empty}>—</Text>;
         }
-        const isCombined =
-            cellSlots.length > 1 && cellSlots[0].combined_group_id;
+        const isCombined = cellSlots.some((s) => Boolean(s.combined_group_id));
+        const isSplit =
+            !isCombined &&
+            (cellSlots.length > 1 || cellSlots.some((s) => Boolean(s.is_split)));
         return (
             <View>
                 {isCombined && (
                     <Text style={styles.combinedBadge}>COMBINED</Text>
+                )}
+                {isSplit && (
+                    <Text style={styles.splitBadge}>SPLIT / ELECTIVE</Text>
                 )}
                 {cellSlots.map((s, idx) => (
                     <View
@@ -306,9 +332,14 @@ export default function TimetablePDF({
                             {s.class?.dept_code} - {s.class?.name} -{" "}
                             {s.class?.year}
                         </Text>
-                        {!isCombined && (
+                        {!isCombined && s.employee?.name && (
                             <Text style={styles.teacher}>
-                                {s.employee?.name}
+                                {s.employee.name}
+                            </Text>
+                        )}
+                        {s.room_no && (
+                            <Text style={styles.roomText}>
+                                Room: {s.room_no}
                             </Text>
                         )}
                     </View>
@@ -331,7 +362,7 @@ export default function TimetablePDF({
                             {institutionName} — College Management System
                         </Text>
                     </View>
-                    {employee && (
+                    {employee ? (
                         <View style={styles.headerRight}>
                             <Text style={styles.headerStaff}>
                                 {employee.name}
@@ -340,7 +371,16 @@ export default function TimetablePDF({
                                 Staff Timetable
                             </Text>
                         </View>
-                    )}
+                    ) : className ? (
+                        <View style={styles.headerRight}>
+                            <Text style={styles.headerStaff}>
+                                {className}
+                            </Text>
+                            <Text style={styles.headerStaffLabel}>
+                                Class Timetable
+                            </Text>
+                        </View>
+                    ) : null}
                 </View>
 
                 <View style={styles.infoSection}>
@@ -398,16 +438,22 @@ export default function TimetablePDF({
                     <View style={styles.headerRow}>
                         <Text style={styles.headerDayCell}>Day</Text>
                         {periods.map((p, i) => (
-                            <Text
+                            <View
                                 key={p}
-                                style={
+                                style={[
                                     i === periods.length - 1
                                         ? styles.headerLastPeriodCell
-                                        : styles.headerPeriodCell
-                                }
+                                        : styles.headerPeriodCell,
+                                    { width: periodWidth },
+                                ]}
                             >
-                                Period {p}
-                            </Text>
+                                <Text>Period {p}</Text>
+                                {periodTimingsMap[p] && (
+                                    <Text style={styles.headerPeriodTime}>
+                                        {periodTimingsMap[p]}
+                                    </Text>
+                                )}
+                            </View>
                         ))}
                     </View>
                     {dayNames.map((d, i) => {
@@ -425,10 +471,9 @@ export default function TimetablePDF({
                                             ? styles.lastPeriodCol
                                             : styles.periodCol;
                                     return (
-                                        <View key={pno} style={colStyle}>
+                                        <View key={pno} style={[colStyle, { width: periodWidth }]}>
                                             {renderSlots(
                                                 getCellSlots(dow, pno),
-                                                pno,
                                             )}
                                         </View>
                                     );

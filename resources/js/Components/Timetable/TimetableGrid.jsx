@@ -58,7 +58,8 @@ export default function TimetableGrid({
 
     const renderSingleCard = (s, handleClick) => {
         const editable = canEditSlot ? canEditSlot(s) : false;
-        const statusInfo = s.status && s.status !== "approved" ? STATUS_META[s.status] : null;
+        const statusInfo =
+            s.status && s.status !== "approved" ? STATUS_META[s.status] : null;
 
         return (
             <div
@@ -66,14 +67,26 @@ export default function TimetableGrid({
                 onClick={handleClick}
                 title={editable ? "Click to edit" : undefined}
                 className={cn(
-                    "rounded-lg border border-indigo-100 bg-indigo-50/50 p-2.5 space-y-1 text-left transition-all",
+                    "rounded-lg border p-2.5 space-y-1 text-left transition-all",
+                    s.is_split
+                        ? "border-amber-200 border-l-4 border-l-amber-400 bg-amber-50/40"
+                        : "border-indigo-100 border-l-4 border-l-indigo-400 bg-indigo-50/50",
                     editable &&
-                        "cursor-pointer hover:border-indigo-300 hover:bg-indigo-50/80 hover:shadow-xs",
+                        (s.is_split
+                            ? "cursor-pointer hover:border-amber-300 hover:bg-amber-50/70 hover:shadow-xs"
+                            : "cursor-pointer hover:border-indigo-300 hover:bg-indigo-50/80 hover:shadow-xs"),
                 )}
             >
                 <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                    <span className="font-mono font-semibold text-indigo-700 text-xs">
-                        {s.subject?.code || "SUB"}
+                    <span className="inline-flex items-center gap-1">
+                        <span className="font-mono font-semibold text-indigo-700 text-xs">
+                            {s.subject?.code || "SUB"}
+                        </span>
+                        {s.is_split && (
+                            <ShadcnBadge className="!text-[9px] !px-1 !py-0 bg-amber-100 text-amber-800 border-amber-200 uppercase">
+                                Split
+                            </ShadcnBadge>
+                        )}
                     </span>
                     {s.class && (
                         <ShadcnBadge
@@ -84,11 +97,14 @@ export default function TimetableGrid({
                                 <span
                                     className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
                                     style={{
-                                        background: deptColor(s.class.dept_code),
+                                        background: deptColor(
+                                            s.class.dept_code,
+                                        ),
                                     }}
                                 />
                             )}
-                            {s.class.dept_code} · {s.class.name} · Yr {s.class.year}
+                            {s.class.dept_code} · {s.class.name} · Yr{" "}
+                            {s.class.year}
                         </ShadcnBadge>
                     )}
                 </div>
@@ -99,9 +115,12 @@ export default function TimetableGrid({
                     {s.employee ? (
                         <span className="text-[11px] text-slate-500 truncate">
                             {s.employee.name}
+                            {s.room_no ? ` • ${s.room_no}` : ""}
                         </span>
                     ) : (
-                        <span />
+                        <span className="text-[11px] text-slate-400">
+                            {s.room_no || ""}
+                        </span>
                     )}
                     {statusInfo && (
                         <ShadcnBadge
@@ -179,8 +198,8 @@ export default function TimetableGrid({
                                                 }}
                                             />
                                         )}
-                                        {x.class.dept_code} · {x.class.name} · Yr{" "}
-                                        {x.class.year}
+                                        {x.class.dept_code} · {x.class.name} ·
+                                        Yr {x.class.year}
                                     </span>
                                 )}
                             </div>
@@ -256,28 +275,41 @@ export default function TimetableGrid({
                                                 </span>
                                             )}
                                         </div>
+                                        {canInteract && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    onAddClick(activeDay, p)
+                                                }
+                                                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                                            >
+                                                <Plus className="w-3.5 h-3.5" />
+                                                {groups.length === 0
+                                                    ? "Add"
+                                                    : "Add Split"}
+                                            </button>
+                                        )}
                                         {groups.length === 0 &&
-                                            (canInteract ? (
-                                                <button
-                                                    type="button"
-                                                    onClick={() =>
-                                                        onAddClick(activeDay, p)
-                                                    }
-                                                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 cursor-pointer"
-                                                >
-                                                    <Plus className="w-3.5 h-3.5" />
-                                                    Add
-                                                </button>
-                                            ) : (
+                                            !canInteract && (
                                                 <span className="text-xs text-slate-400">
                                                     Free / No class
                                                 </span>
-                                            ))}
+                                            )}
                                     </div>
                                     {groups.length > 0 && (
                                         <div className="space-y-2">
                                             {groups.map((g) =>
-                                                renderGroupCard(g, handleClick),
+                                                renderGroupCard(
+                                                    g,
+                                                    canInteract
+                                                        ? () =>
+                                                              onCellClick(
+                                                                  [g],
+                                                                  activeDay,
+                                                                  p,
+                                                              )
+                                                        : undefined,
+                                                ),
                                             )}
                                         </div>
                                     )}
@@ -361,8 +393,33 @@ export default function TimetableGrid({
                                                             {groups.map((g) =>
                                                                 renderGroupCard(
                                                                     g,
-                                                                    handleClick,
+                                                                    canInteract
+                                                                        ? () =>
+                                                                              onCellClick(
+                                                                                  [
+                                                                                      g,
+                                                                                  ],
+                                                                                  day.num,
+                                                                                  pno,
+                                                                              )
+                                                                        : undefined,
                                                                 ),
+                                                            )}
+                                                            {canInteract && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        onAddClick(
+                                                                            day.num,
+                                                                            pno,
+                                                                        )
+                                                                    }
+                                                                    className="w-full py-1 rounded border border-dashed border-slate-200 text-[11px] text-slate-400 hover:text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50/30 flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                                                                    title="Add split / elective slot"
+                                                                >
+                                                                    <Plus className="w-3 h-3" />
+                                                                    Add Slot
+                                                                </button>
                                                             )}
                                                         </div>
                                                     ) : canInteract ? (
@@ -388,7 +445,9 @@ export default function TimetableGrid({
                                                 {breaksAfterPeriod[pno] &&
                                                     idx === 0 && (
                                                         <td
-                                                            rowSpan={DAYS.length}
+                                                            rowSpan={
+                                                                DAYS.length
+                                                            }
                                                             className="text-center align-middle bg-amber-50/60 text-amber-800 font-semibold border-x border-amber-200/70"
                                                             style={{
                                                                 writingMode:

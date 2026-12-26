@@ -42,8 +42,12 @@ class EmployeeController extends Controller
 
         $employees = Employee::select(['id', 'emp_id', 'department_id', 'name', 'email', 'designation', 'mode', 'role', 'is_active'])
             ->with('department:id,name')
-            ->when(request('department_id'), fn($q, $v) => $q->where('department_id', $v))
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
+            ->when(!$user->isAdmin(), fn($q) => $q->where('is_active', true))
+            ->when(ctype_digit((string) request('department_id')), fn($q) => $q->where('department_id', (int) request('department_id')))
+            ->when(
+                !$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(),
+                fn($q) => $q->whereIn('department_id', $user->managedDepartmentIds())
+            )
             ->orderBy('emp_id')
             ->limit(1000)
             ->get()
@@ -71,6 +75,8 @@ class EmployeeController extends Controller
             'departments' => $departments,
             'filters' => request()->only(['department_id']),
             'assignableRoles' => $this->assignableRoles(),
+            'configuredRoles' => Employee::configuredRoles(),
+            'configuredDesignations' => Employee::configuredDesignations(),
         ]);
     }
 
@@ -87,11 +93,11 @@ class EmployeeController extends Controller
         }
 
         $data = request()->validate([
-            'emp_id' => 'required|string|max:50|unique:employees,emp_id',
+            'emp_id' => 'required|string|max:20|unique:employees,emp_id',
             'department_id' => 'required|integer|exists:departments,id',
-            'name' => 'required|string|max:255',
+            'name' => 'required|string|max:100',
             'email' => 'required|email|max:100|unique:employees,email',
-            'designation' => 'nullable|string|max:255',
+            'designation' => 'nullable|string|max:50',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
             'role' => ['required', 'string', Rule::in($assignable)],
             'password' => ['required', 'string', new StrongPassword],
@@ -137,15 +143,15 @@ class EmployeeController extends Controller
         // When editing yourself the submitted role is discarded below, so it only
         // has to be a syntactically valid value the form is allowed to send.
         $roleRule = $isSelf
-            ? Rule::in(array_keys(Employee::ROLE_LEVELS))
+            ? Rule::in(array_keys(Employee::allRoleLevels()))
             : Rule::in($assignable);
 
         $data = request()->validate([
-            'emp_id' => 'required|string|max:50|unique:employees,emp_id,' . $employee->id,
+            'emp_id' => 'required|string|max:20|unique:employees,emp_id,' . $employee->id,
             'department_id' => 'required|integer|exists:departments,id',
-            'name' => 'required|string|max:255',
+            'name' => 'required|string|max:100',
             'email' => 'nullable|email|max:100|unique:employees,email,' . $employee->id,
-            'designation' => 'nullable|string|max:255',
+            'designation' => 'nullable|string|max:50',
             'mode' => 'nullable|string|in:permanent,temporary,contract',
             'role' => ['required', 'string', $roleRule],
             'is_active' => 'boolean',
@@ -161,6 +167,7 @@ class EmployeeController extends Controller
             request()->validate(['password' => ['string', new StrongPassword]]);
             $data['password'] = Hash::make(request('password'));
             $data['must_change_password'] = true;
+            $employee->remember_token = null;
         }
 
         $data['designation'] = $data['designation'] ?? '';
@@ -196,10 +203,11 @@ class EmployeeController extends Controller
         $this->ensureCanManage($employee);
 
         $tempPassword = generate_temp_password();
-        $employee->update([
+        $employee->forceFill([
             'password' => Hash::make($tempPassword),
             'must_change_password' => true,
-        ]);
+            'remember_token' => null,
+        ])->save();
         audit_log('employee_password_reset', "Reset password for employee: {$employee->emp_id}");
 
         return redirect()->back()->with('success', "Temporary password set for {$employee->emp_id}: {$tempPassword}");
@@ -219,7 +227,11 @@ class EmployeeController extends Controller
         $this->ensureCanManage($employee);
 
         $newStatus = ! $employee->is_active;
-        $employee->update(['is_active' => $newStatus]);
+        $payload = ['is_active' => $newStatus];
+        if (! $newStatus) {
+            $payload['remember_token'] = null;
+        }
+        $employee->forceFill($payload)->save();
 
         $statusLabel = $newStatus ? 'activated' : 'deactivated';
         audit_log('employee_status_change', "Employee {$employee->emp_id} ({$employee->name}) {$statusLabel}");

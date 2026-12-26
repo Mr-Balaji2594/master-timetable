@@ -191,12 +191,14 @@ class EarnedLeaveController extends Controller
                 if (count($affectedIds) > 0) {
                     $punchByEmployee = $this->loadPunchDatesByEmployee($affectedIds);
                     $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($affectedIds);
+                    $creditsByEmployee = $this->loadCreditsByEmployee($affectedIds);
                     foreach (Employee::whereIn('id', $affectedIds)->get() as $employee) {
                         $creditsAdded += $this->walkStreaks(
                             $punchByEmployee[$employee->id] ?? [],
                             $leaveSetByEmployee[$employee->id] ?? [],
                             $employee,
-                            true
+                            true,
+                            $creditsByEmployee[$employee->id] ?? []
                         )['credits_added'];
                     }
                 }
@@ -234,8 +236,10 @@ class EarnedLeaveController extends Controller
 
         $employees = Employee::whereIn('role', ['staff', 'hod'])->where('is_active', true)->get();
 
-        $punchByEmployee = $this->loadPunchDatesByEmployee($employees->pluck('id')->all());
-        $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($employees->pluck('id')->all());
+        $empIds = $employees->pluck('id')->all();
+        $punchByEmployee = $this->loadPunchDatesByEmployee($empIds);
+        $leaveSetByEmployee = $this->loadLeaveDaysByEmployee($empIds);
+        $creditsByEmployee = $this->loadCreditsByEmployee($empIds);
 
         $creditsAdded = 0;
         foreach ($employees as $employee) {
@@ -243,7 +247,8 @@ class EarnedLeaveController extends Controller
                 $punchByEmployee[$employee->id] ?? [],
                 $leaveSetByEmployee[$employee->id] ?? [],
                 $employee,
-                true
+                true,
+                $creditsByEmployee[$employee->id] ?? []
             )['credits_added'];
         }
 
@@ -323,7 +328,24 @@ class EarnedLeaveController extends Controller
      *
      * @return array{attendance_days: int, current_streak: int, credits_added: int}
      */
-    private function walkStreaks(array $punchDates, array $leaveDaySet, ?Employee $employee = null, bool $doCredit = false): array
+    private function loadCreditsByEmployee(array $employeeIds): array
+    {
+        if (empty($employeeIds)) {
+            return [];
+        }
+
+        $rows = EarnedLeaveCredit::whereIn('employee_id', $employeeIds)
+            ->toBase()
+            ->get(['employee_id', 'credit_date']);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[$row->employee_id][Carbon::parse($row->credit_date)->toDateString()] = true;
+        }
+        return $out;
+    }
+
+    private function walkStreaks(array $punchDates, array $leaveDaySet, ?Employee $employee = null, bool $doCredit = false, ?array $preloadedCredits = null): array
     {
         if (empty($punchDates)) {
             return ['attendance_days' => 0, 'current_streak' => 0, 'credits_added' => 0];
@@ -336,13 +358,13 @@ class EarnedLeaveController extends Controller
         $currentStreak = 0;
         $creditsAdded = 0;
 
-        $existingCredits = ($doCredit && $employee !== null)
+        $existingCredits = $preloadedCredits ?? (($doCredit && $employee !== null)
             ? EarnedLeaveCredit::where('employee_id', $employee->id)
                 ->pluck('credit_date')
                 ->map(fn($d) => Carbon::parse($d)->toDateString())
                 ->flip()
                 ->all()
-            : [];
+            : []);
         $newCredits = [];
         $now = now();
 

@@ -163,6 +163,11 @@ class SettingsService
             'academic_year' => $this->get('academic_year'),
             'academic_semester' => $this->get('academic_semester', 'Odd'),
             'auto_promote_batches' => (bool) $this->get('auto_promote_batches', true),
+            'table_tools_enabled' => (bool) $this->get('table_tools_enabled', false),
+            'hod_forward_window_enabled' => (bool) $this->get('hod_forward_window_enabled', true),
+            'hod_forward_window_days' => (int) $this->get('hod_forward_window_days', 3),
+            'maintenance_mode_enabled' => (bool) $this->get('maintenance_mode_enabled', false),
+            'maintenance_mode_message' => (string) $this->get('maintenance_mode_message', 'System is currently under maintenance. Please try again later.'),
             'academic_year_start_month' => (int) $this->get('academic_year_start_month', 6),
             'periods_per_day' => $this->get('periods_per_day', 6),
             'period_start_time' => $this->get('period_start_time', '09:00'),
@@ -173,7 +178,59 @@ class SettingsService
             'idle_warning_minutes' => $this->get('idle_warning_minutes', 1),
             'lesson_plan_entry_window_enabled' => (bool) $this->get('lesson_plan_entry_window_enabled', true),
             'lesson_plan_entry_window_days' => (int) $this->get('lesson_plan_entry_window_days', 3),
+            'leave_entry_window_enabled' => (bool) $this->get('leave_entry_window_enabled', true),
+            'leave_entry_window_days' => (int) $this->get('leave_entry_window_days', 3),
+            'timetable_entry_window_enabled' => (bool) $this->get('timetable_entry_window_enabled', true),
+            'timetable_entry_window_days' => (int) $this->get('timetable_entry_window_days', 3),
+            'monthly_permission_limit' => (int) $this->get('monthly_permission_limit', 2),
+            'permission_auto_half_day_enabled' => (bool) $this->get('permission_auto_half_day_enabled', true),
+            'totp_enabled' => (bool) $this->get('totp_enabled', false),
+            'payroll_enabled' => (bool) $this->get('payroll_enabled', true),
+            'my_payslips_enabled' => (bool) $this->get('my_payslips_enabled', true),
+            'payroll_default_working_days' => (int) $this->get('payroll_default_working_days', 26),
+            'payroll_default_pf_percent' => (int) $this->get('payroll_default_pf_percent', 12),
+            'payroll_default_esi_percent' => (int) $this->get('payroll_default_esi_percent', 0),
+            'payroll_default_sub_bonus' => (int) $this->get('payroll_default_sub_bonus', 0),
+            'payroll_auto_notify_paid' => (bool) $this->get('payroll_auto_notify_paid', true),
+            ...$this->moduleFlags(),
+            ...$this->formFieldFlags(),
+            'daily_digest_enabled' => (bool) $this->get('daily_digest_enabled', false),
+            'rbac_permissions' => RbacService::matrix(),
         ];
+    }
+
+    /**
+     * All module_*_enabled boolean switches exposed to the frontend automatically.
+     *
+     * @return array<string, bool>
+     */
+    private function moduleFlags(): array
+    {
+        $flags = [];
+        foreach (config('settings.groups.modules.fields', []) as $key => $field) {
+            if (str_starts_with($key, 'module_') && str_ends_with($key, '_enabled')) {
+                $flags[$key] = (bool) $this->get($key, (bool) ($field['default'] ?? true));
+            }
+        }
+
+        return $flags;
+    }
+
+    /**
+     * All field_*_enabled boolean switches exposed to the frontend automatically.
+     *
+     * @return array<string, bool>
+     */
+    private function formFieldFlags(): array
+    {
+        $flags = [];
+        foreach (config('settings.groups.form_fields.fields', []) as $key => $field) {
+            if (str_starts_with($key, 'field_') && str_ends_with($key, '_enabled')) {
+                $flags[$key] = (bool) $this->get($key, (bool) ($field['default'] ?? true));
+            }
+        }
+
+        return $flags;
     }
 
     /**
@@ -218,6 +275,8 @@ class SettingsService
         $this->resolvedStored = null;
         $this->resolvedAll = null;
         Cache::forget(self::CACHE_KEY);
+        RbacService::flushCache();
+        ReportCache::bump();
         $this->applyToConfig();
     }
 
@@ -254,6 +313,7 @@ class SettingsService
                     default => $scheme,
                 };
                 config([
+                    'mail.mailers.smtp.url' => null,
                     'mail.mailers.smtp.host' => $mailHost,
                     'mail.mailers.smtp.port' => (int) $this->get('mail_port', 587),
                     'mail.mailers.smtp.scheme' => $dsnScheme,
@@ -263,6 +323,12 @@ class SettingsService
             }
 
             $fromAddress = $this->get('mail_from_address');
+            if (! is_string($fromAddress) || $fromAddress === '') {
+                $mailUser = $this->get('mail_username');
+                if (is_string($mailUser) && filter_var($mailUser, FILTER_VALIDATE_EMAIL)) {
+                    $fromAddress = $mailUser;
+                }
+            }
             if (is_string($fromAddress) && $fromAddress !== '') {
                 config(['mail.from.address' => $fromAddress]);
             }
@@ -270,6 +336,12 @@ class SettingsService
             $fromName = $this->get('mail_from_name');
             if (is_string($fromName) && $fromName !== '') {
                 config(['mail.from.name' => $fromName]);
+            }
+
+            try {
+                \Illuminate\Support\Facades\Mail::purge($mailer);
+            } catch (Throwable) {
+                // Mail manager may not be resolved yet during early boot.
             }
         }
     }

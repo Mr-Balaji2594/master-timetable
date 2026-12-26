@@ -28,22 +28,24 @@ class SecurityHeaders
 
         if (app()->environment('production')) {
             $response->headers->set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-            $response->headers->set(
-                'Content-Security-Policy',
-                "default-src 'self'; "
-                . "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
-                . "style-src 'self' 'unsafe-inline'; "
-                . "img-src 'self' data: blob:; "
-                . "font-src 'self' data:; "
-                . "connect-src 'self' data: blob:; "
-                .                 "worker-src 'self' blob:; "
-                . "object-src 'none'; "
-                . "frame-src 'self' blob:; "
-                . "frame-ancestors 'none'; "
-                . "base-uri 'self'; "
-                . "form-action 'self'"
-            );
-        } else {
+            if (! $response->headers->has('Content-Security-Policy')) {
+                $response->headers->set(
+                    'Content-Security-Policy',
+                    "default-src 'self'; "
+                    . "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+                    . "style-src 'self' 'unsafe-inline'; "
+                    . "img-src 'self' data: blob:; "
+                    . "font-src 'self' data:; "
+                    . "connect-src 'self' data: blob:; "
+                    . "worker-src 'self' blob:; "
+                    . "object-src 'none'; "
+                    . "frame-src 'self' blob:; "
+                    . "frame-ancestors 'none'; "
+                    . "base-uri 'self'; "
+                    . "form-action 'self'"
+                );
+            }
+        } elseif (! $response->headers->has('Content-Security-Policy')) {
             // Relaxed policy for local development (Vite HMR uses ws: and eval).
             // Vite is pinned to 127.0.0.1 in vite.config.js; IPv6 literals
             // (e.g. [::1]) are not valid CSP sources in Chromium.

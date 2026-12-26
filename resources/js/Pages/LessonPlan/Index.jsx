@@ -10,6 +10,7 @@ import FormField from '../../Components/FormField'
 import DataTable, { formatDate } from '../../Components/DataTable'
 import FormErrors from '../../Components/FormErrors'
 import FlashAlert from '../../Components/FlashAlert'
+import ActionGroup from '../../Components/ActionGroup'
 import { showConfirmCustom } from '../../Helpers/sweetAlert'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
 
@@ -25,6 +26,8 @@ const dayOptions = romanNumerals.map((r, i) => ({ value: String(i + 1), label: r
 const periodOptions = romanNumerals.map((r, i) => ({ value: String(i + 1), label: r }))
 
 const unitOptions = ['I', 'II', 'III', 'IV', 'V'].map(r => ({ value: r, label: r }))
+const bloomOptions = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6'].map(l => ({ value: l, label: l }))
+const coOptions = ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => ({ value: c, label: c }))
 
 const semesterOptions = [
     { value: 'Odd', label: 'Odd' },
@@ -32,6 +35,21 @@ const semesterOptions = [
 ]
 
 const statusColors = { pending_hod: 'warning', pending_principal: 'info', approved: 'success', rejected: 'danger' }
+const statusLabels = {
+    pending_hod: 'Pending HOD',
+    pending_principal: 'Pending Principal',
+    approved: 'Approved',
+    rejected: 'Rejected',
+}
+
+const renderStatusBadge = (status) => {
+    const key = status || 'pending_hod'
+    return (
+        <Badge bg={statusColors[key] || 'secondary'} text={key === 'pending_hod' ? 'dark' : undefined}>
+            {statusLabels[key] || key}
+        </Badge>
+    )
+}
 
 const schema = z.object({
     plan_date: z.string().min(1, 'Date is required'),
@@ -44,6 +62,9 @@ const schema = z.object({
     topic: z.string().min(1, 'Topic is required'),
     unit: z.string().optional(),
     description: z.string().optional(),
+    co_code: z.string().optional(),
+    bloom_level: z.string().optional(),
+    resource_url: z.string().optional(),
     employee_id: z.union([z.string(), z.number()])
 }).superRefine((data, ctx) => {
     if (data.period_to) {
@@ -65,11 +86,11 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
     const { auth, flash, settings } = usePage().props
     const user = auth?.user
     const isHod = user?.role === 'hod'
-    const isPrincipalAdmin = ['principal', 'admin', 'super_admin'].includes(user?.role)
+    const isPrincipalAdmin = ['principal', 'admin'].includes(user?.role)
     const isApprover = isHod || isPrincipalAdmin
     const windowEnabled = settings?.lesson_plan_entry_window_enabled ?? true
     const windowDays = Math.max(1, Number(settings?.lesson_plan_entry_window_days ?? 3))
-    const canEnterOldDates = ['admin', 'super_admin'].includes(user?.role) || !windowEnabled
+    const canEnterOldDates = ['admin'].includes(user?.role) || !windowEnabled
     const minPlanDate = (() => {
         if (canEnterOldDates) return undefined
         const d = new Date()
@@ -77,6 +98,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     })()
     const [show, setShow] = useState(false)
+    const [showMulti, setShowMulti] = useState(false)
     const [showDetail, setShowDetail] = useState(false)
     const [detail, setDetail] = useState(null)
     const [filter, setFilter] = useState({ class_id: '', subject_id: '', status: '' })
@@ -84,8 +106,55 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
     const [edit, setEdit] = useState(null)
     const [combined, setCombined] = useState([])
     const [addPick, setAddPick] = useState('')
+    const [multiSaving, setMultiSaving] = useState(false)
+    const [multiErrors, setMultiErrors] = useState({})
+    const [multiDate, setMultiDate] = useState(today())
 
-    const defaults = { plan_date: today(), class_id: '', subject_id: '', day: '', period: '', period_to: '', semester: settings?.academic_semester || '', topic: '', unit: '', description: '', employee_id: String(user.id) }
+    const getAutoPickForDate = (dateStr) => {
+        const dayOrder = dateStr && academicDays?.[dateStr] ? String(academicDays[dateStr]) : ''
+        if (!dayOrder) {
+            return {
+                day: '',
+                period: '',
+                class_id: '',
+                subject_id: '',
+                semester: settings?.academic_semester || '',
+            }
+        }
+        const periods = [...new Set(
+            (myTimetable || [])
+                .filter(s => String(s.day) === String(dayOrder))
+                .map(s => Number(s.period))
+                .filter(p => p >= 1)
+        )].sort((a, b) => a - b)
+        const period = periods.length > 0 ? String(periods[0]) : ''
+        const slot = period
+            ? (myTimetable || []).find(s => String(s.day) === String(dayOrder) && String(s.period) === String(period))
+            : null
+        return {
+            day: dayOrder,
+            period,
+            class_id: slot?.class_id ? String(slot.class_id) : '',
+            subject_id: slot?.subject_id ? String(slot.subject_id) : '',
+            semester: slot?.semester || settings?.academic_semester || '',
+        }
+    }
+
+    const makeMultiRow = (dateStr = today(), overrides = {}) => {
+        return {
+            plan_date: dateStr,
+            ...getAutoPickForDate(dateStr),
+            period_to: '',
+            topic: '',
+            unit: '',
+            description: '',
+            ...overrides,
+        }
+    }
+    const [multiRows, setMultiRows] = useState(() => [makeMultiRow(today()), makeMultiRow(today())])
+
+    const defaults = { plan_date: today(), class_id: '', subject_id: '', day: '', period: '', period_to: '', semester: settings?.academic_semester || '', topic: '', unit: '', co_code: '', bloom_level: '', description: '', resource_url: '', employee_id: String(user.id) }
+    const [attachmentFile, setAttachmentFile] = useState(null)
     const { control, handleSubmit, reset, setError, setValue, watch, formState: { errors } } = useForm({
         resolver: zodResolver(schema), defaultValues: defaults
     })
@@ -103,8 +172,8 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
     useEffect(() => {
         if (!watchPlanDate) return
         const dayOrder = academicDays?.[watchPlanDate]
-        if (dayOrder) setValue('day', String(dayOrder), { shouldValidate: false })
-    }, [watchPlanDate, academicDays])
+        setValue('day', dayOrder ? String(dayOrder) : '', { shouldValidate: false })
+    }, [watchPlanDate, academicDays, setValue])
 
     // Period options are limited to the periods the teacher actually teaches
     // on the selected day (from their own timetable).
@@ -184,7 +253,145 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         setValue('period_to', checked ? String((Number(watchPeriod) || 0) + 1) : '', { shouldValidate: true })
     }
 
-    const openCreate = () => { reset(defaults); setCombined([]); setShow(true); setEdit(null) }
+    const openCreate = () => {
+        const d = today()
+        reset({ ...defaults, plan_date: d, ...getAutoPickForDate(d) })
+        setCombined([])
+        setShow(true)
+        setEdit(null)
+    }
+    const openMulti = () => {
+        const d = today()
+        setMultiDate(d)
+        setMultiRows([makeMultiRow(d), makeMultiRow(d)])
+        setMultiErrors({})
+        setShowMulti(true)
+    }
+
+    const updateMultiRow = (idx, field, value) => {
+        setMultiRows(prev => prev.map((row, i) => {
+            if (i !== idx) return row
+            const next = { ...row, [field]: value }
+            if (field === 'plan_date') {
+                next.day = value && academicDays?.[value] ? String(academicDays[value]) : ''
+            }
+            if ((field === 'plan_date' || field === 'day') && next.day) {
+                const periods = [...new Set(
+                    (myTimetable || [])
+                        .filter(s => String(s.day) === String(next.day))
+                        .map(s => Number(s.period))
+                        .filter(p => p >= 1)
+                )].sort((a, b) => a - b)
+                if (periods.length > 0 && (!next.period || !periods.map(String).includes(String(next.period)))) {
+                    next.period = String(periods[0])
+                }
+            }
+            if ((field === 'day' || field === 'period' || field === 'plan_date') && next.day && next.period) {
+                const slot = (myTimetable || []).find(
+                    s => String(s.day) === String(next.day) && String(s.period) === String(next.period)
+                )
+                if (slot) {
+                    next.class_id = String(slot.class_id)
+                    next.subject_id = String(slot.subject_id)
+                    if (slot.semester) next.semester = slot.semester
+                }
+            }
+            if (field === 'period' && next.period_to && Number(next.period_to) <= Number(value)) {
+                next.period_to = ''
+            }
+            return next
+        }))
+        setMultiErrors(prev => {
+            const copy = { ...prev }
+            delete copy[`entries.${idx}.${field}`]
+            return copy
+        })
+    }
+
+    const addMultiRow = () => {
+        setMultiRows(prev => [...prev, makeMultiRow(multiDate || today())])
+    }
+
+    const duplicateMultiRow = (idx) => {
+        setMultiRows(prev => {
+            const src = prev[idx]
+            const nextPeriod = src.period && Number(src.period) < 6 ? String(Number(src.period) + 1) : ''
+            const copy = { ...src, period: nextPeriod, period_to: '', topic: '', description: '' }
+            if (copy.day && nextPeriod) {
+                const slot = (myTimetable || []).find(
+                    s => String(s.day) === String(copy.day) && String(s.period) === String(nextPeriod)
+                )
+                if (slot) {
+                    copy.class_id = String(slot.class_id)
+                    copy.subject_id = String(slot.subject_id)
+                    if (slot.semester) copy.semester = slot.semester
+                }
+            }
+            const next = [...prev]
+            next.splice(idx + 1, 0, copy)
+            return next
+        })
+    }
+
+    const removeMultiRow = (idx) => {
+        setMultiRows(prev => prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev)
+    }
+
+    const loadTimetableForDate = () => {
+        const d = multiDate || today()
+        const dayOrder = academicDays?.[d]
+        if (!dayOrder) return
+        const slots = (myTimetable || [])
+            .filter(s => String(s.day) === String(dayOrder))
+            .sort((a, b) => Number(a.period) - Number(b.period))
+        if (slots.length === 0) return
+        setMultiRows(slots.map(slot => makeMultiRow(d, {
+            day: String(dayOrder),
+            period: String(slot.period),
+            class_id: String(slot.class_id),
+            subject_id: String(slot.subject_id),
+            semester: slot.semester || settings?.academic_semester || '',
+        })))
+        setMultiErrors({})
+    }
+
+    const submitMulti = (e) => {
+        e.preventDefault()
+        const errs = {}
+        multiRows.forEach((row, idx) => {
+            if (!row.plan_date) errs[`entries.${idx}.plan_date`] = 'Date is required'
+            if (!row.class_id) errs[`entries.${idx}.class_id`] = 'Class is required'
+            if (!row.subject_id) errs[`entries.${idx}.subject_id`] = 'Subject is required'
+            if (!row.topic || !String(row.topic).trim()) errs[`entries.${idx}.topic`] = 'Topic is required'
+            if (row.period_to) {
+                if (!row.period) errs[`entries.${idx}.period`] = 'Start period is required'
+                else if (Number(row.period_to) <= Number(row.period)) errs[`entries.${idx}.period_to`] = 'End period must be after start period'
+            }
+        })
+        if (Object.keys(errs).length > 0) {
+            setMultiErrors(errs)
+            return
+        }
+        const entries = multiRows.map(row =>
+            Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === '' ? null : v]))
+        )
+        setMultiSaving(true)
+        router.post('/lesson-plans', { entries }, {
+            preserveState: true,
+            onSuccess: () => {
+                setShowMulti(false)
+                setMultiErrors({})
+            },
+            onError: (serverErrors) => {
+                const mapped = {}
+                Object.entries(serverErrors).forEach(([k, msgs]) => {
+                    mapped[k] = Array.isArray(msgs) ? msgs[0] : msgs
+                })
+                setMultiErrors(mapped)
+            },
+            onFinish: () => setMultiSaving(false),
+        })
+    }
     const openEdit = (lp) => {
         reset({
             ...lp,
@@ -195,10 +402,14 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
             period: String(lp.period ?? ''),
             period_to: lp.period_to ? String(lp.period_to) : '',
             semester: lp.semester || '',
+            co_code: lp.co_code || '',
+            bloom_level: lp.bloom_level || '',
+            resource_url: lp.resource_url || '',
             employee_id: String(lp.employee_id ?? ''),
         })
         setCombined((lp.combined_classes || []).map(c => c.id))
         setEdit(lp)
+        setAttachmentFile(null)
         setShow(true)
     }
     const submit = handleSubmit((formData) => {
@@ -211,14 +422,36 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
             return
         }
         const payload = { ...cleaned, combined_classes: combinedPayload.length ? combinedPayload : [] }
-        const done = () => { setShow(false); setEdit(null); reset(defaults); setCombined([]) }
+        const done = () => { setShow(false); setEdit(null); setAttachmentFile(null); reset(defaults); setCombined([]) }
         const onError = (serverErrors) => Object.entries(serverErrors).forEach(([k, msgs]) => setError(k, { message: Array.isArray(msgs) ? msgs[0] : msgs }))
-        if (edit) {
+        if (attachmentFile) {
+            const fdPayload = edit ? { ...payload, attachment: attachmentFile, _method: 'put' } : { ...payload, attachment: attachmentFile }
+            router.post(edit ? `/lesson-plans/${edit.id}` : '/lesson-plans', fdPayload, { onSuccess: done, onError, preserveState: true, forceFormData: true })
+        } else if (edit) {
             router.put(`/lesson-plans/${edit.id}`, payload, { onSuccess: done, onError, preserveState: true })
         } else {
             router.post('/lesson-plans', payload, { onSuccess: done, onError, preserveState: true })
         }
     })
+
+    const kpiCounts = useMemo(() => {
+        const list = plans || []
+        return {
+            total: list.length,
+            pending_hod: list.filter(lp => (lp.status || 'pending_hod') === 'pending_hod').length,
+            pending_principal: list.filter(lp => lp.status === 'pending_principal').length,
+            approved: list.filter(lp => lp.status === 'approved').length,
+            rejected: list.filter(lp => lp.status === 'rejected').length,
+        }
+    }, [plans])
+
+    const kpiCards = [
+        { key: '', label: 'Total Plans', count: kpiCounts.total, variant: 'primary', icon: 'bi-journal-text' },
+        { key: 'pending_hod', label: 'Pending HOD', count: kpiCounts.pending_hod, variant: 'warning', icon: 'bi-hourglass-split' },
+        { key: 'pending_principal', label: 'Pending Principal', count: kpiCounts.pending_principal, variant: 'info', icon: 'bi-person-check' },
+        { key: 'approved', label: 'Approved', count: kpiCounts.approved, variant: 'success', icon: 'bi-check-circle' },
+        { key: 'rejected', label: 'Rejected', count: kpiCounts.rejected, variant: 'danger', icon: 'bi-x-circle' },
+    ]
 
     const filtered = plans.filter(lp =>
         (!filter.class_id || lp.class_id == filter.class_id) &&
@@ -233,9 +466,10 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         return false
     }
 
-    const isPlanManager = ['admin', 'super_admin', 'principal', 'vice_principal'].includes(user?.role)
+    const isPlanManager = ['admin', 'principal', 'vice_principal'].includes(user?.role)
 
     const canEditPlan = (lp) => {
+        if (user?.role === 'admin') return true
         const s = lp.status || 'pending_hod'
         if (['approved', 'rejected'].includes(s)) return false
         if (isPlanManager) return true
@@ -249,7 +483,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         const s = lp.status || 'pending_hod'
         const isOwner = user?.id === lp.employee_id
         const isDeptHod = user?.role === 'hod' && lp.employee_id !== user.id
-        const isManagement = ['admin', 'super_admin', 'principal'].includes(user?.role)
+        const isManagement = ['admin', 'principal'].includes(user?.role)
         if (!(isOwner || isManagement || isDeptHod)) return false
         if (['approved', 'rejected'].includes(s)) return isManagement
         return user?.role === 'staff' ? s === 'pending_hod' : true
@@ -297,12 +531,84 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
 
             <Card>
                 <Card.Body>
-                    <div className="d-flex justify-content-between align-items-center mb-3">
-                        <h5 className="mb-0">Lesson Plans</h5>
-                        <Button onClick={openCreate}><i className="bi bi-plus-lg me-1"></i>Add</Button>
+                    <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                        <div>
+                            <h5 className="mb-1">Lesson Plans</h5>
+                            <p className="text-muted small mb-0">
+                                Create, manage, and track daily lesson plans across classes, subjects, and approval stages.
+                            </p>
+                        </div>
+                        <div className="d-flex gap-2">
+                            <Button variant="outline-primary" onClick={openMulti}>
+                                <i className="bi bi-list-check me-1"></i>Multiple Entries
+                            </Button>
+                            <Button onClick={openCreate}>
+                                <i className="bi bi-plus-lg me-1"></i>Add
+                            </Button>
+                        </div>
                     </div>
-                    <Row className="mb-3 g-2">
-                        {user?.role !== 'staff' && (
+
+                    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 mb-3 rounded border bg-light small">
+                        <div className="d-flex flex-wrap align-items-center gap-2">
+                            <span className="fw-semibold text-primary">
+                                <i className="bi bi-diagram-3 me-1"></i>Approval Flow:
+                            </span>
+                            <Badge bg="secondary">1. Staff Submits</Badge>
+                            <i className="bi bi-arrow-right text-muted"></i>
+                            <Badge bg="warning" text="dark">2. HOD Review</Badge>
+                            <i className="bi bi-arrow-right text-muted"></i>
+                            <Badge bg="info">3. Principal Approval</Badge>
+                            <i className="bi bi-arrow-right text-muted"></i>
+                            <Badge bg="success">Approved</Badge>
+                        </div>
+                        {windowEnabled && !canEnterOldDates && (
+                            <span className="text-muted">
+                                <i className="bi bi-clock-history me-1"></i>Entry window: last {windowDays} day{windowDays > 1 ? 's' : ''}
+                            </span>
+                        )}
+                    </div>
+
+                    <Row className="g-2 mb-3">
+                        {kpiCards.map(card => {
+                            const active = filter.status === card.key
+                            return (
+                                <Col key={card.key || 'all'} xs={6} sm={4} lg>
+                                    <Card
+                                        role="button"
+                                        tabIndex={0}
+                                        onClick={() => setFilter(f => ({
+                                            ...f,
+                                            status: card.key === '' ? '' : (f.status === card.key ? '' : card.key),
+                                        }))}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault()
+                                                setFilter(f => ({
+                                                    ...f,
+                                                    status: card.key === '' ? '' : (f.status === card.key ? '' : card.key),
+                                                }))
+                                            }
+                                        }}
+                                        className={`h-100 ${active ? `border-${card.variant} border-2 shadow-sm` : 'border'}`}
+                                        style={{ cursor: 'pointer' }}
+                                    >
+                                        <Card.Body className="py-2 px-3 d-flex align-items-center justify-content-between">
+                                            <div>
+                                                <div className="text-muted small">{card.label}</div>
+                                                <div className={`fs-5 fw-bold text-${card.variant}`}>{card.count}</div>
+                                            </div>
+                                            <div className={`text-${card.variant} fs-4 opacity-75`}>
+                                                <i className={`bi ${card.icon}`}></i>
+                                            </div>
+                                        </Card.Body>
+                                    </Card>
+                                </Col>
+                            )
+                        })}
+                    </Row>
+
+                    <Row className="mb-3 g-2 align-items-center">
+                        {['admin', 'principal', 'vice_principal', 'hod'].includes(user?.role) && (
                             <>
                                 <Col md={3}><Select2 value={filter.class_id} onChange={v => setFilter(f => ({ ...f, class_id: v }))}
                                     options={classes?.map(c => ({ value: c.id, label: `${c.name} - ${c.department?.name} - ${c.year}` }))} placeholder="All Classes" /></Col>
@@ -317,6 +623,17 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                                 { value: 'approved', label: 'Approved' },
                                 { value: 'rejected', label: 'Rejected' },
                             ].filter(o => !(user?.role === 'principal' && o.value === 'pending_hod'))} placeholder="All Status" /></Col>
+                        {(filter.class_id || filter.subject_id || filter.status) && (
+                            <Col md="auto">
+                                <Button
+                                    size="sm"
+                                    variant="outline-secondary"
+                                    onClick={() => setFilter({ class_id: '', subject_id: '', status: '' })}
+                                >
+                                    <i className="bi bi-x-circle me-1"></i>Clear Filters
+                                </Button>
+                            </Col>
+                        )}
                     </Row>
                     {isApprover && selected.size > 0 && (
                         <Row className="mb-3 g-2 align-items-center p-2 bg-light rounded border">
@@ -376,63 +693,79 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                                 </>
                             )
                         } },
-                        { header: 'Subject', accessorKey: 'subject.name' },
+                        { header: 'Subject', id: 'subject_display', accessorFn: (row) => `${row.subject?.name || ''} ${row.subject?.code || ''}`, cell: ({ row }) => {
+                            const s = row.original.subject
+                            return s ? `${s.name}${s.code ? ` (${s.code})` : ''}` : '-'
+                        } },
                         { header: 'Semester', accessorKey: 'semester', cell: ({ getValue }) => getValue() || '-' },
                         { header: 'Topic', accessorKey: 'topic' },
                         { header: 'Unit', accessorKey: 'unit' },
-                        { header: 'Status', accessorKey: 'status', cell: ({ getValue }) => <Badge bg={statusColors[getValue()] || 'secondary'}>{getValue()}</Badge> },
+                        { header: 'Status', accessorKey: 'status', cell: ({ getValue }) => renderStatusBadge(getValue()) },
                         { header: 'Actions', id: 'actions', enableSorting: false, cell: ({ row }) => (
-                            <>
-                                {canEditPlan(row.original) && (
-                                    <Button size="sm" variant="outline-primary" className="me-1" onClick={() => openEdit(row.original)}>
-                                        <i className="bi bi-pencil-square"></i>
-                                    </Button>
-                                )}
-                                {user?.role === 'hod' && row.original.employee_id !== user.id && row.original.status === 'pending_hod' && (
-                                    <Button size="sm" variant="outline-success" className="me-1" onClick={async () => {
-                                        const r = await showConfirmCustom({ title: 'Forward Plan?', text: 'Forward this lesson plan to principal for approval?', confirmText: 'Forward', confirmColor: '#198754' })
-                                        if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-hod`, {}, { preserveState: true })
-                                    }}>
-                                        <i className="bi bi-check"></i> Forward
-                                    </Button>
-                                )}
-                                {user?.role === 'principal' && row.original.status === 'pending_principal' && (
-                                    <Button size="sm" variant="outline-success" className="me-1" onClick={async () => {
-                                        const r = await showConfirmCustom({ title: 'Approve Plan?', text: 'Approve this lesson plan?', confirmText: 'Approve', confirmColor: '#198754' })
-                                        if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-principal`, {}, { preserveState: true })
-                                    }}>
-                                        <i className="bi bi-check"></i> Approve
-                                    </Button>
-                                )}
-                                {(['principal', 'admin', 'super_admin'].includes(user?.role) || (user?.role === 'hod' && row.original.employee_id !== user.id)) && !['approved', 'rejected'].includes(row.original.status) && (
-                                    <Button size="sm" variant="outline-danger" className="me-1" onClick={async () => {
-                                        const r = await showConfirmCustom({ title: 'Reject Plan?', text: 'Reject this lesson plan?', confirmText: 'Reject', confirmColor: '#dc3545' })
-                                        if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/reject`, {}, { preserveState: true })
-                                    }}>
-                                        <i className="bi bi-x"></i> Reject
-                                    </Button>
-                                )}
-                                {canDeletePlan(row.original) && (
-                                    <Button size="sm" variant="outline-danger" onClick={async () => {
-                                        const r = await showConfirmCustom({ title: 'Delete Plan?', text: 'Delete this lesson plan permanently?', confirmText: 'Delete', confirmColor: '#dc3545' })
-                                        if (r.isConfirmed) router.delete(`/lesson-plans/${row.original.id}`)
-                                    }}>
-                                        <i className="bi bi-trash"></i>
-                                    </Button>
-                                )}
-                            </>
+                            <ActionGroup
+                                maxVisible={2}
+                                actions={[
+                                    canEditPlan(row.original) && {
+                                        key: 'edit',
+                                        label: 'Edit',
+                                        icon: 'bi-pencil-square',
+                                        variant: 'outline-primary',
+                                        onClick: () => openEdit(row.original),
+                                    },
+                                    user?.role === 'hod' && row.original.employee_id !== user.id && row.original.status === 'pending_hod' && {
+                                        key: 'forward',
+                                        label: 'Forward',
+                                        icon: 'bi-check',
+                                        variant: 'outline-success',
+                                        onClick: async () => {
+                                            const r = await showConfirmCustom({ title: 'Forward Plan?', text: 'Forward this lesson plan to principal for approval?', confirmText: 'Forward', confirmColor: '#198754' })
+                                            if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-hod`, {}, { preserveState: true })
+                                        },
+                                    },
+                                    user?.role === 'principal' && row.original.status === 'pending_principal' && {
+                                        key: 'approve',
+                                        label: 'Approve',
+                                        icon: 'bi-check',
+                                        variant: 'outline-success',
+                                        onClick: async () => {
+                                            const r = await showConfirmCustom({ title: 'Approve Plan?', text: 'Approve this lesson plan?', confirmText: 'Approve', confirmColor: '#198754' })
+                                            if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-principal`, {}, { preserveState: true })
+                                        },
+                                    },
+                                    (['principal', 'admin'].includes(user?.role) || (user?.role === 'hod' && row.original.employee_id !== user.id)) && !['approved', 'rejected'].includes(row.original.status) && {
+                                        key: 'reject',
+                                        label: 'Reject',
+                                        icon: 'bi-x',
+                                        variant: 'outline-danger',
+                                        onClick: async () => {
+                                            const r = await showConfirmCustom({ title: 'Reject Plan?', text: 'Reject this lesson plan?', confirmText: 'Reject', confirmColor: '#dc3545' })
+                                            if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/reject`, {}, { preserveState: true })
+                                        },
+                                    },
+                                    canDeletePlan(row.original) && {
+                                        key: 'delete',
+                                        label: 'Delete',
+                                        icon: 'bi-trash',
+                                        variant: 'outline-danger',
+                                        onClick: async () => {
+                                            const r = await showConfirmCustom({ title: 'Delete Plan?', text: 'Delete this lesson plan permanently?', confirmText: 'Delete', confirmColor: '#dc3545' })
+                                            if (r.isConfirmed) router.delete(`/lesson-plans/${row.original.id}`)
+                                        },
+                                    },
+                                ]}
+                            />
                         )},
                     ]} searchable />
                 </Card.Body>
             </Card>
 
-            <Modal show={show} onHide={() => setShow(false)} size="lg">
+            <Modal show={show} onHide={() => setShow(false)} size="xl">
                 <Modal.Header closeButton><Modal.Title>{edit ? 'Edit' : 'Add'} Lesson Plan</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
                         <FormErrors />
                         <Row>
-                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} min={minPlanDate} /></Col>
+                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} min={minPlanDate} max={today()} /></Col>
                             <Col md={4}><Select2Field name="day" label="Day" control={control} errors={errors}
                                 options={dayOptions} isClearable={true} /></Col>
                             <Col md={4}><Select2Field name="period" label="Period" control={control} errors={errors}
@@ -462,7 +795,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                                     ;(mySubjects || subjects)?.forEach(s => {
                                         const dept = s.department?.name || 'Other'
                                         if (!groups[dept]) groups[dept] = { label: dept, options: [] }
-                                        groups[dept].options.push({ value: s.id, label: s.name })
+                                        groups[dept].options.push({ value: s.id, label: `${s.name}${s.code ? ` (${s.code})` : ''}` })
                                     })
                                     return Object.values(groups)
                                 })()} isClearable={false} /></Col>
@@ -515,15 +848,305 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                             </>
                         )}
                         <Row>
-                            <Col md={6}><FormField name="topic" label="Topic" control={control} errors={errors} /></Col>
-                            <Col md={6}><Select2Field name="unit" label="Unit" control={control} errors={errors}
-                                options={unitOptions} isClearable={true} /></Col>
+                            <Col md={12}><FormField name="topic" label="Topic" control={control} errors={errors} /></Col>
+                            {settings?.field_lp_unit_enabled !== false && (
+                                <Col xs={12} md={4}><Select2Field name="unit" label="Unit" control={control} errors={errors}
+                                    options={unitOptions} isClearable={true} /></Col>
+                            )}
+                            {settings?.field_lp_co_code_enabled !== false && (
+                                <Col xs={6} md={4}><Select2Field name="co_code" label="CO (optional)" control={control} errors={errors}
+                                    options={coOptions} isClearable={true} placeholder="CO1–CO6" /></Col>
+                            )}
+                            {settings?.field_lp_bloom_level_enabled !== false && (
+                                <Col xs={6} md={4}><Select2Field name="bloom_level" label="Bloom Level" control={control} errors={errors}
+                                    options={bloomOptions} isClearable={true} placeholder="L1–L6" /></Col>
+                            )}
                         </Row>
-                        <FormField name="description" label="Description" as="textarea" rows={3} control={control} errors={errors} />
+                        {settings?.field_lp_description_enabled !== false && (
+                            <FormField name="description" label="Description" as="textarea" rows={3} control={control} errors={errors} />
+                        )}
+                        {(settings?.field_lp_resource_url_enabled !== false || settings?.field_lp_attachment_enabled !== false) && (
+                            <Row className="g-2 mt-1">
+                                {settings?.field_lp_resource_url_enabled !== false && (
+                                    <Col md={settings?.field_lp_attachment_enabled !== false ? 6 : 12}>
+                                        <FormField name="resource_url" label="Reference / Slides URL (optional)" control={control} errors={errors} placeholder="https://..." />
+                                    </Col>
+                                )}
+                                {settings?.field_lp_attachment_enabled !== false && (
+                                    <Col md={settings?.field_lp_resource_url_enabled !== false ? 6 : 12}>
+                                        <Form.Group className="mb-3">
+                                            <Form.Label className="fw-semibold">
+                                                <i className="bi bi-paperclip me-1"></i>Handout / PPT Attachment (optional)
+                                            </Form.Label>
+                                            <Form.Control
+                                                type="file"
+                                                accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.ppt,.pptx"
+                                                onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
+                                            />
+                                            <Form.Text className="text-muted">PDF, image, DOC, or PPT (max 5 MB).</Form.Text>
+                                            {edit?.has_attachment && !attachmentFile && (
+                                                <div className="small mt-1">
+                                                    Current:{" "}
+                                                    <a href={`/lesson-plans/${edit.id}/attachment`} target="_blank" rel="noopener noreferrer">
+                                                        {edit.attachment_name || 'View attachment'}
+                                                    </a>
+                                                </div>
+                                            )}
+                                            {errors.attachment && <div className="text-danger small mt-1">{errors.attachment.message}</div>}
+                                        </Form.Group>
+                                    </Col>
+                                )}
+                            </Row>
+                        )}
                     </Modal.Body>
                     <Modal.Footer>
                         <Button variant="secondary" onClick={() => setShow(false)}>Cancel</Button>
                         <Button type="submit" variant="primary">Save</Button>
+                    </Modal.Footer>
+                </Form>
+            </Modal>
+
+            <Modal show={showMulti} onHide={() => setShowMulti(false)} size="xl">
+                <Modal.Header closeButton>
+                    <Modal.Title>
+                        <i className="bi bi-list-check me-2"></i>Multiple Lesson Plan Entries
+                    </Modal.Title>
+                </Modal.Header>
+                <Form onSubmit={submitMulti}>
+                    <Modal.Body>
+                        <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 p-2 mb-3 rounded bg-light border">
+                            <div className="d-flex flex-wrap align-items-center gap-2">
+                                <span className="small fw-semibold text-muted">Quick Fill Date:</span>
+                                <Form.Control
+                                    type="date"
+                                    size="sm"
+                                    style={{ width: '160px' }}
+                                    value={multiDate}
+                                    min={minPlanDate}
+                                    max={today()}
+                                    onChange={e => setMultiDate(e.target.value)}
+                                />
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline-info"
+                                    disabled={!academicDays?.[multiDate]}
+                                    onClick={loadTimetableForDate}
+                                    title={academicDays?.[multiDate] ? `Load all periods for Day ${romanNumerals[academicDays[multiDate] - 1]}` : 'No day order found for this date'}
+                                >
+                                    <i className="bi bi-calendar2-week me-1"></i>
+                                    Load Day&apos;s Timetable
+                                </Button>
+                            </div>
+                            <Button type="button" size="sm" variant="outline-primary" onClick={addMultiRow}>
+                                <i className="bi bi-plus-lg me-1"></i>Add Row ({multiRows.length})
+                            </Button>
+                        </div>
+
+                        {Object.keys(multiErrors).length > 0 && (
+                            <div className="alert alert-danger py-2 small">
+                                Please fix the highlighted fields before saving.
+                            </div>
+                        )}
+
+                        {multiRows.map((row, idx) => {
+                            const rowClassOptions = (myClasses || classes)?.map(c => ({
+                                value: String(c.id),
+                                label: `${c.name} - ${c.department?.name || ''} - ${c.year || ''}`,
+                            })) || []
+                            const rowSubjectOptions = (() => {
+                                const groups = {}
+                                ;(mySubjects || subjects)?.forEach(s => {
+                                    const dept = s.department?.name || 'Other'
+                                    if (!groups[dept]) groups[dept] = { label: dept, options: [] }
+                                    groups[dept].options.push({ value: String(s.id), label: `${s.name}${s.code ? ` (${s.code})` : ''}` })
+                                })
+                                return Object.values(groups)
+                            })()
+                            const rowPeriods = (() => {
+                                if (!row.day) return periodOptions
+                                const ps = [...new Set(
+                                    (myTimetable || [])
+                                        .filter(s => String(s.day) === String(row.day))
+                                        .map(s => Number(s.period))
+                                        .filter(p => p >= 1)
+                                )].sort((a, b) => a - b)
+                                return ps.length > 0 ? ps.map(p => ({ value: String(p), label: romanNumerals[p - 1] || String(p) })) : periodOptions
+                            })()
+                            const rowPeriodToOptions = romanNumerals
+                                .map((r, i) => ({ value: String(i + 1), label: r }))
+                                .filter(o => Number(o.value) > (Number(row.period) || 0))
+
+                            return (
+                                <div key={idx} className="border rounded p-3 mb-3 bg-white">
+                                    <div className="d-flex justify-content-between align-items-center mb-2">
+                                        <Badge bg="secondary">Entry #{idx + 1}</Badge>
+                                        <div className="d-flex gap-1">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline-secondary"
+                                                onClick={() => duplicateMultiRow(idx)}
+                                                title="Duplicate row for next period"
+                                            >
+                                                <i className="bi bi-files me-1"></i>Duplicate
+                                            </Button>
+                                            {multiRows.length > 1 && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline-danger"
+                                                    onClick={() => removeMultiRow(idx)}
+                                                    title="Remove entry"
+                                                >
+                                                    <i className="bi bi-trash"></i>
+                                                </Button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <Row className="g-2 mb-2">
+                                        <Col md={3}>
+                                            <Form.Label className="small mb-1">Date *</Form.Label>
+                                            <Form.Control
+                                                type="date"
+                                                value={row.plan_date}
+                                                min={minPlanDate}
+                                                max={today()}
+                                                isInvalid={!!multiErrors[`entries.${idx}.plan_date`]}
+                                                onChange={e => updateMultiRow(idx, 'plan_date', e.target.value)}
+                                            />
+                                            {multiErrors[`entries.${idx}.plan_date`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.plan_date`]}</div>
+                                            )}
+                                        </Col>
+                                        <Col md={2}>
+                                            <Form.Label className="small mb-1">Day</Form.Label>
+                                            <Select2
+                                                value={row.day}
+                                                onChange={v => updateMultiRow(idx, 'day', String(v ?? ''))}
+                                                options={dayOptions}
+                                                placeholder="Day"
+                                                isClearable
+                                            />
+                                        </Col>
+                                        <Col md={2}>
+                                            <Form.Label className="small mb-1">Period</Form.Label>
+                                            <Select2
+                                                value={row.period}
+                                                onChange={v => updateMultiRow(idx, 'period', String(v ?? ''))}
+                                                options={rowPeriods}
+                                                placeholder="Period"
+                                                isClearable
+                                            />
+                                            {multiErrors[`entries.${idx}.period`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.period`]}</div>
+                                            )}
+                                        </Col>
+                                        <Col md={2}>
+                                            <Form.Label className="small mb-1">Period To</Form.Label>
+                                            <Select2
+                                                value={row.period_to}
+                                                onChange={v => updateMultiRow(idx, 'period_to', String(v ?? ''))}
+                                                options={rowPeriodToOptions}
+                                                placeholder="Single"
+                                                isDisabled={!row.period}
+                                                isClearable
+                                            />
+                                            {multiErrors[`entries.${idx}.period_to`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.period_to`]}</div>
+                                            )}
+                                        </Col>
+                                        <Col md={3}>
+                                            <Form.Label className="small mb-1">Semester</Form.Label>
+                                            <Select2
+                                                value={row.semester}
+                                                onChange={v => updateMultiRow(idx, 'semester', String(v ?? ''))}
+                                                options={semesterOptions}
+                                                placeholder="Default"
+                                                isClearable
+                                            />
+                                        </Col>
+                                    </Row>
+                                    <Row className="g-2 mb-2">
+                                        <Col md={4}>
+                                            <Form.Label className="small mb-1">Class *</Form.Label>
+                                            <Select2
+                                                value={row.class_id}
+                                                onChange={v => updateMultiRow(idx, 'class_id', String(v ?? ''))}
+                                                options={rowClassOptions}
+                                                placeholder="Select Class..."
+                                                isClearable={false}
+                                            />
+                                            {multiErrors[`entries.${idx}.class_id`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.class_id`]}</div>
+                                            )}
+                                        </Col>
+                                        <Col md={4}>
+                                            <Form.Label className="small mb-1">Subject *</Form.Label>
+                                            <Select2
+                                                value={row.subject_id}
+                                                onChange={v => updateMultiRow(idx, 'subject_id', String(v ?? ''))}
+                                                options={rowSubjectOptions}
+                                                placeholder="Select Subject..."
+                                                isClearable={false}
+                                            />
+                                            {multiErrors[`entries.${idx}.subject_id`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.subject_id`]}</div>
+                                            )}
+                                        </Col>
+                                        {settings?.field_lp_unit_enabled !== false && (
+                                            <Col md={4}>
+                                                <Form.Label className="small mb-1">Unit</Form.Label>
+                                                <Select2
+                                                    value={row.unit}
+                                                    onChange={v => updateMultiRow(idx, 'unit', String(v ?? ''))}
+                                                    options={unitOptions}
+                                                    placeholder="Select Unit..."
+                                                    isClearable
+                                                />
+                                            </Col>
+                                        )}
+                                    </Row>
+                                    <Row className="g-2">
+                                        <Col md={settings?.field_lp_description_enabled !== false ? 6 : 12}>
+                                            <Form.Label className="small mb-1">Topic *</Form.Label>
+                                            <Form.Control
+                                                type="text"
+                                                placeholder="Enter topic taught..."
+                                                value={row.topic}
+                                                isInvalid={!!multiErrors[`entries.${idx}.topic`]}
+                                                onChange={e => updateMultiRow(idx, 'topic', e.target.value)}
+                                            />
+                                            {multiErrors[`entries.${idx}.topic`] && (
+                                                <div className="invalid-feedback d-block">{multiErrors[`entries.${idx}.topic`]}</div>
+                                            )}
+                                        </Col>
+                                        {settings?.field_lp_description_enabled !== false && (
+                                            <Col md={6}>
+                                                <Form.Label className="small mb-1">Description</Form.Label>
+                                                <Form.Control
+                                                    type="text"
+                                                    placeholder="Optional description / notes..."
+                                                    value={row.description}
+                                                    onChange={e => updateMultiRow(idx, 'description', e.target.value)}
+                                                />
+                                            </Col>
+                                        )}
+                                    </Row>
+                                </div>
+                            )
+                        })}
+                    </Modal.Body>
+                    <Modal.Footer className="d-flex justify-content-between">
+                        <Button type="button" variant="outline-primary" onClick={addMultiRow}>
+                            <i className="bi bi-plus-lg me-1"></i>Add Another Entry
+                        </Button>
+                        <div className="d-flex gap-2">
+                            <Button variant="secondary" onClick={() => setShowMulti(false)} disabled={multiSaving}>Cancel</Button>
+                            <Button type="submit" variant="primary" disabled={multiSaving}>
+                                {multiSaving ? 'Saving...' : `Save ${multiRows.length} Entries`}
+                            </Button>
+                        </div>
                     </Modal.Footer>
                 </Form>
             </Modal>
@@ -534,7 +1157,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                     {detail && (
                         <>
                             <div className="d-flex justify-content-between align-items-center mb-3">
-                                <Badge bg={statusColors[detail.status] || 'secondary'}>{detail.status}</Badge>
+                                {renderStatusBadge(detail.status)}
                                 <div className="text-muted">
                                     {detail.plan_date && <span>Date: {formatDate(detail.plan_date)}</span>}
                                 </div>
@@ -561,6 +1184,32 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                             <p>{detail.topic || '-'}</p>
                             <div className="mb-2"><strong>Description</strong></div>
                             <p className="text-muted">{detail.description || 'No description provided.'}</p>
+                            {(detail.has_attachment || detail.resource_url) && (
+                                <div className="d-flex flex-wrap gap-2 mb-3">
+                                    {detail.has_attachment && (
+                                        <a
+                                            href={`/lesson-plans/${detail.id}/attachment`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="btn btn-sm btn-outline-primary"
+                                        >
+                                            <i className="bi bi-paperclip me-1"></i>
+                                            {detail.attachment_name || 'Download Handout'}
+                                        </a>
+                                    )}
+                                    {detail.resource_url && (
+                                        <a
+                                            href={detail.resource_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="btn btn-sm btn-outline-info"
+                                        >
+                                            <i className="bi bi-link-45deg me-1"></i>
+                                            Open Reference Link
+                                        </a>
+                                    )}
+                                </div>
+                            )}
                             <hr />
                             <Row>
                                 <DetailRow label="HOD" value={detail.hod_approver?.name} />

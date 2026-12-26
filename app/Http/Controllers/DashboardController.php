@@ -11,6 +11,7 @@ use App\Models\SchoolClass;
 use App\Models\Subject;
 use App\Models\SubstitutionDuty;
 use App\Models\TimetableSlot;
+use App\Services\DashboardCacheService;
 use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
@@ -20,6 +21,13 @@ class DashboardController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $payload = DashboardCacheService::rememberForUser($user, fn () => $this->buildDashboardData($user));
+
+        return Inertia::render('Dashboard', $payload);
+    }
+
+    private function buildDashboardData($user): array
+    {
         $departments = ReferenceCache::departments();
         $deptName = collect($departments)->firstWhere('id', (int) $user->department_id)['name'] ?? null;
 
@@ -50,9 +58,11 @@ class DashboardController extends Controller
                     'id' => $l->id,
                     'employee' => $l->employee ? ['name' => $l->employee->name] : null,
                     'nature' => $l->nature,
-                    'leave_date' => $l->leave_date,
+                    'leave_date' => $l->leave_date?->toDateString(),
                     'status' => $l->status,
-                ]);
+                ])
+                ->values()
+                ->all();
 
             $leaveAgg = LeaveRequest::toBase()
                 ->selectRaw("
@@ -167,9 +177,11 @@ class DashboardController extends Controller
                     'id' => $l->id,
                     'employee' => $l->employee ? ['name' => $l->employee->name] : null,
                     'nature' => $l->nature,
-                    'leave_date' => $l->leave_date,
+                    'leave_date' => $l->leave_date?->toDateString(),
                     'status' => $l->status,
-                ]);
+                ])
+                ->values()
+                ->all();
 
             $leaveAgg = LeaveRequest::whereIn('employee_id', $deptIds)
                 ->toBase()
@@ -342,9 +354,11 @@ class DashboardController extends Controller
                     'topic' => $p->topic,
                     'class' => $p->class ? ['name' => $p->class->name] : null,
                     'subject' => $p->subject ? ['name' => $p->subject->name] : null,
-                    'plan_date' => $p->plan_date,
+                    'plan_date' => $p->plan_date?->toDateString(),
                     'status' => $p->status,
-                ]);
+                ])
+                ->values()
+                ->all();
 
             $todaySlots = $rawTodaySlots
                 ->groupBy('period_no')
@@ -380,7 +394,8 @@ class DashboardController extends Controller
                     return $rows;
                 })
                 ->sortBy('period_no')
-                ->values();
+                ->values()
+                ->all();
 
             $ttByDay = TimetableSlot::where('employee_id', $user->id)
                 ->forActiveSemester()
@@ -390,6 +405,16 @@ class DashboardController extends Controller
                 ->pluck('total', 'day_of_week')
                 ->all();
 
+            $monthStart = now()->startOfMonth()->toDateString();
+            $monthEnd = now()->endOfMonth()->toDateString();
+            $monthlyPermUsed = LeaveRequest::where('employee_id', $user->id)
+                ->whereIn('nature', ['early_permission', 'late_permission'])
+                ->where(fn($q) => $q->whereNull('status')->orWhere('status', '!=', 'rejected'))
+                ->whereDate('leave_date', '>=', $monthStart)
+                ->whereDate('leave_date', '<=', $monthEnd)
+                ->count();
+            $monthlyPermLimit = max(0, (int) setting('monthly_permission_limit', 2));
+
             $charts = [
                 'timetableByDay' => $this->formatDayCounts($ttByDay),
                 'leaveByStatus' => $this->formatStatusCounts($leaveStats),
@@ -398,13 +423,12 @@ class DashboardController extends Controller
                     ['label' => 'Casual Leave', 'availed' => (float) ($user->casual_leave_availed ?? 0), 'limit' => (int) ($user->casual_leave_limit ?? 0)],
                     ['label' => 'Medical Leave', 'availed' => (float) ($user->medical_leave_availed ?? 0), 'limit' => (int) ($user->medical_leave_limit ?? 0)],
                     ['label' => 'On-Duty', 'availed' => (float) ($user->onduty_leave_availed ?? 0), 'limit' => (int) ($user->onduty_leave_limit ?? 0)],
-                    ['label' => 'Early Perm.', 'availed' => (float) ($user->early_permission_availed ?? 0), 'limit' => (int) ($user->early_permission_limit ?? 0)],
-                    ['label' => 'Late Perm.', 'availed' => (float) ($user->late_permission_availed ?? 0), 'limit' => (int) ($user->late_permission_limit ?? 0)],
+                    ['label' => 'Permission (Early / Late)', 'availed' => $monthlyPermUsed, 'limit' => $monthlyPermLimit],
                 ],
             ];
         }
 
-        return Inertia::render('Dashboard', [
+        return [
             'stats' => $stats,
             'pendingLeaves' => $pendingLeaves,
             'recentPlans' => $recentPlans,
@@ -412,7 +436,7 @@ class DashboardController extends Controller
             'alerts' => $alerts,
             'charts' => $charts,
             'deptName' => $deptName,
-        ]);
+        ];
     }
 
     /**

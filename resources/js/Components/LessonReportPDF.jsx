@@ -408,18 +408,21 @@ const styles = StyleSheet.create({
 
 const dayNames = ["", "I", "II", "III", "IV", "V", "VI"];
 
-const FINAL_STATEMENTS = [
-    "Total No of Working Days",
-    "No of Days college worked in the Odd Semester",
-    "No of Hours allotted for the Week",
-    "No of hours worked in the odd semester as per the log book",
-    "No of Substitution classes handled",
-    "No of Substitution classes compensated from leave",
-    "No of casual leave availed of",
-    "Medical leave availed",
-    "No of on duty availed",
-    "No of leave on loss of pay has been taken",
-];
+const finalStatementsFor = (semester = "Odd") => {
+    const label = String(semester).toLowerCase() === "even" ? "Even" : "Odd";
+    return [
+        "Total No of Working Days",
+        `No of Days college worked in the ${label} Semester`,
+        "No of Hours allotted for the Week",
+        `No of hours worked in the ${label.toLowerCase()} semester as per the log book`,
+        "No of Substitution classes handled",
+        "No of Substitution classes compensated from leave",
+        "No of casual leave availed of",
+        "Medical leave availed",
+        "No of on duty availed",
+        "No of leave on loss of pay has been taken",
+    ];
+};
 
 const academicYearFor = (dateStr) => {
     if (!dateStr) return null;
@@ -445,8 +448,10 @@ export default function LessonReportPDF({
     fromDate,
     toDate,
     institutionName = "Master Timetable",
+    semester = "Odd",
     finalStatementValues = [],
 }) {
+    const finalStatements = finalStatementsFor(semester);
     const rows = [...(reports || [])].sort((a, b) =>
         String(a?.plan_date || "").localeCompare(String(b?.plan_date || "")),
     );
@@ -598,7 +603,7 @@ export default function LessonReportPDF({
                         </Text>
                         <Text style={styles.finalValueHeader}> </Text>
                     </View>
-                    {FINAL_STATEMENTS.map((particular, i) => (
+                    {finalStatements.map((particular, i) => (
                         <View
                             key={particular}
                             style={i % 2 === 1 ? styles.altRow : styles.row}

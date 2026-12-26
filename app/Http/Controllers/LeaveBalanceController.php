@@ -21,8 +21,11 @@ class LeaveBalanceController extends Controller
                 'early_permission_availed', 'late_permission_availed',
                 'deputation_availed', 'earned_leave_availed', 'loss_of_pay_availed',
             ])
-            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal(), fn($q) => $q->where('department_id', $user->department_id))
+            ->where('is_active', true)
+            ->where('role', '!=', 'admin')
+            ->when(!$user->isAdmin() && !$user->isPrincipal() && !$user->isVicePrincipal() && !$user->isOfficeAdmin(), fn($q) => $q->where('department_id', $user->department_id))
             ->orderBy('name')
+            ->toBase()
             ->get()
             ->map(fn($e) => [
                 'id' => $e->id,

@@ -44,7 +44,8 @@ class AcademicCalendar extends Model
                     ->get(['calendar_date', 'day_order'])
                     ->mapWithKeys(function ($d) use ($romanDays) {
                         $order = strtoupper(trim((string) $d->day_order));
-                        $day = $romanDays[$order] ?? null;
+                        $order = preg_replace('/^DAY\s+/', '', $order);
+                        $day = $romanDays[$order] ?? (is_numeric($order) && (int) $order >= 1 && (int) $order <= 6 ? (int) $order : null);
 
                         if ($day === null) {
                             $isoDay = $d->calendar_date->dayOfWeekIso;
@@ -57,6 +58,30 @@ class AcademicCalendar extends Model
             });
         } catch (\Throwable) {
             return [];
+        }
+    }
+
+    public static function clearCaches(?string $academicYear = null, ?string $session = null): void
+    {
+        Cache::forget('academic_calendar_years_v1');
+        Cache::forget('lesson_plan_academic_days');
+        \App\Services\ReportCache::bump();
+
+        if ($academicYear && $session) {
+            Cache::forget('academic_calendar_v1:' . md5($academicYear . '|' . $session));
+        }
+
+        try {
+            $pairs = static::query()
+                ->toBase()
+                ->select('academic_year', 'session')
+                ->distinct()
+                ->get();
+            foreach ($pairs as $p) {
+                Cache::forget('academic_calendar_v1:' . md5($p->academic_year . '|' . $p->session));
+            }
+        } catch (\Throwable) {
+            // Ignore cache clear failures.
         }
     }
 }

@@ -2,6 +2,22 @@
 
 namespace App\Providers;
 
+use App\Models\BiometricAttendance;
+use App\Models\BookingRequest;
+use App\Models\Compensation;
+use App\Models\ExamInvigilation;
+use App\Models\ExamSchedule;
+use App\Models\HelpdeskTicket;
+use App\Models\LeaveRequest;
+use App\Models\LessonPlan;
+use App\Models\Notice;
+use App\Models\NoticeRead;
+use App\Models\PayrollRun;
+use App\Models\SubstitutionDuty;
+use App\Models\TimetableSlot;
+use App\Observers\TimetableSlotObserver;
+use App\Services\DashboardCacheService;
+use App\Services\ReportCache;
 use App\Services\SettingsService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\URL;
@@ -17,6 +33,42 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $bumpReports = static function (): void {
+            ReportCache::bump();
+        };
+
+        $bumpDashboardAndReports = static function (): void {
+            DashboardCacheService::invalidate();
+            ReportCache::bump();
+        };
+
+        TimetableSlot::observe(TimetableSlotObserver::class);
+        TimetableSlot::saved($bumpReports);
+        TimetableSlot::deleted($bumpReports);
+        LeaveRequest::saved($bumpDashboardAndReports);
+        LeaveRequest::deleted($bumpDashboardAndReports);
+        LessonPlan::saved($bumpDashboardAndReports);
+        LessonPlan::deleted($bumpDashboardAndReports);
+        BookingRequest::saved($bumpDashboardAndReports);
+        BookingRequest::deleted($bumpDashboardAndReports);
+        foreach ([
+            \App\Models\Employee::class,
+            \App\Models\Department::class,
+            \App\Models\SchoolClass::class,
+            \App\Models\Subject::class,
+            SubstitutionDuty::class,
+            Compensation::class,
+            ExamSchedule::class,
+            ExamInvigilation::class,
+            Notice::class,
+            NoticeRead::class,
+            BiometricAttendance::class,
+            HelpdeskTicket::class,
+            PayrollRun::class,
+        ] as $modelClass) {
+            $modelClass::saved($bumpReports);
+            $modelClass::deleted($bumpReports);
+        }
         Carbon::serializeUsing(fn (Carbon $date) => $date->format('d/m/Y'));
 
         // Settings drive the application name and timezone. Guarded because
@@ -27,7 +79,7 @@ class AppServiceProvider extends ServiceProvider
             // Fall back to config defaults.
         }
 
-        if ($this->app->environment('production')) {
+        if ($this->app->environment('production') && str_starts_with((string) config('app.url'), 'https://')) {
             URL::forceScheme('https');
         }
 

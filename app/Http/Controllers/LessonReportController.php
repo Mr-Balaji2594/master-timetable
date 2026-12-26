@@ -19,8 +19,9 @@ class LessonReportController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $hodDeptIds = $user->isHOD() ? $user->managedDepartmentIds() : [];
         $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')->all()
+            ? Employee::whereIn('department_id', $hodDeptIds)->pluck('id')->all()
             : null;
 
         $rows = LessonPlan::query()
@@ -42,6 +43,7 @@ class LessonReportController extends Controller
             ->leftJoin('employees as hod_emp', 'hod_emp.id', '=', 'lesson_plans.hod_approved_by')
             ->leftJoin('employees as pri_emp', 'pri_emp.id', '=', 'lesson_plans.principal_approved_by')
             ->orderByDesc('lesson_plans.plan_date')
+            ->limit(1000)
             ->toBase()
             ->get([
                 'lesson_plans.id',
@@ -132,21 +134,21 @@ class LessonReportController extends Controller
         ])->all();
 
         $isScoped = ($user->isHOD() || $user->isStaff());
-        $deptId = (int) $user->department_id;
+        $scopeDeptIds = $user->isHOD() ? $hodDeptIds : [(int) $user->department_id];
 
         $employees = collect(ReferenceCache::activeEmployees())
-            ->when($isScoped, fn ($c) => $c->where('department_id', $deptId))
+            ->when($isScoped, fn ($c) => $c->filter(fn ($e) => in_array((int) $e['department_id'], $scopeDeptIds, true)))
             ->when($user->isStaff(), fn ($c) => $c->where('id', (int) $user->id))
             ->map(fn ($e) => ['id' => $e['id'], 'emp_id' => $e['emp_id'], 'name' => $e['name']])
             ->values();
 
         $classes = collect(ReferenceCache::classes())
-            ->when($isScoped, fn ($c) => $c->where('department_id', $deptId))
+            ->when($isScoped, fn ($c) => $c->filter(fn ($cl) => in_array((int) $cl['department_id'], $scopeDeptIds, true)))
             ->map(fn ($c) => ['id' => $c['id'], 'name' => $c['name']])
             ->values();
 
         $subjects = collect(ReferenceCache::subjects())
-            ->when($isScoped, fn ($c) => $c->where('department_id', $deptId))
+            ->when($isScoped, fn ($c) => $c->filter(fn ($s) => in_array((int) $s['department_id'], $scopeDeptIds, true)))
             ->map(fn ($s) => ['id' => $s['id'], 'name' => $s['name']])
             ->values();
 
@@ -154,6 +156,8 @@ class LessonReportController extends Controller
             ->where('status', 'approved')
             ->when($user->isStaff(), fn ($q) => $q->where('employee_id', $user->id))
             ->when($deptEmployeeIds !== null, fn ($q) => $q->whereIn('employee_id', $deptEmployeeIds))
+            ->orderByDesc('leave_date')
+            ->limit(1000)
             ->toBase()
             ->get(['employee_id', 'leave_date', 'due_date', 'nature', 'days']);
 
@@ -161,6 +165,8 @@ class LessonReportController extends Controller
             ->whereIn('status', ['pending', 'completed'])
             ->when($user->isStaff(), fn ($q) => $q->where('substitute_employee_id', $user->id))
             ->when($deptEmployeeIds !== null, fn ($q) => $q->whereIn('substitute_employee_id', $deptEmployeeIds))
+            ->orderByDesc('leave_date')
+            ->limit(1000)
             ->toBase()
             ->get([
                 'original_employee_id', 'substitute_employee_id', 'leave_date',
@@ -169,36 +175,39 @@ class LessonReportController extends Controller
 
         $lopByEmployee = Employee::query()
             ->when($user->isStaff(), fn ($q) => $q->where('id', $user->id))
-            ->when($user->isHOD(), fn ($q) => $q->where('department_id', $deptId))
+            ->when($user->isHOD(), fn ($q) => $q->whereIn('department_id', $hodDeptIds))
             ->toBase()
             ->get(['id', 'loss_of_pay_availed'])
             ->mapWithKeys(fn ($e) => [$e->id => (float) ($e->loss_of_pay_availed ?? 0)]);
 
         $fromDate = request('from_date');
         $toDate = request('to_date');
+        $activeSemester = (string) setting('academic_semester', 'Odd');
+        $semesterSession = strtolower($activeSemester) === 'even' ? 'December-April' : 'June-November';
         $calendarStats = Cache::remember(
-            "lesson_report_working_days_v2:{$fromDate}:{$toDate}",
+            "lesson_report_working_days_v3:{$semesterSession}:{$fromDate}:{$toDate}",
             600,
-            function () use ($fromDate, $toDate) {
+            function () use ($fromDate, $toDate, $semesterSession) {
                 $row = AcademicCalendar::where('is_working_day', true)
                     ->when($fromDate, fn($q, $v) => $q->where('calendar_date', '>=', $v))
                     ->when($toDate, fn($q, $v) => $q->where('calendar_date', '<=', $v))
                     ->toBase()
-                    ->selectRaw("COUNT(*) as total, SUM(CASE WHEN session = 'June-November' THEN 1 ELSE 0 END) as odd_days")
+                    ->selectRaw('COUNT(*) as total, SUM(CASE WHEN session = ? THEN 1 ELSE 0 END) as semester_days', [$semesterSession])
                     ->first();
 
                 return [
                     'total' => (int) ($row->total ?? 0),
-                    'odd_days' => (int) ($row->odd_days ?? 0),
+                    'semester_days' => (int) ($row->semester_days ?? 0),
                 ];
             }
         );
         $workingDays = $calendarStats['total'];
-        $oddCollegeDays = $calendarStats['odd_days'];
+        $semesterCollegeDays = $calendarStats['semester_days'];
 
         $timetableSlots = TimetableSlot::when($user->isStaff(), fn($q) => $q->where('employee_id', $user->id))
             ->when($deptEmployeeIds !== null, fn($q) => $q->whereIn('employee_id', $deptEmployeeIds))
             ->forActiveSemester()
+            ->toBase()
             ->get(['id', 'employee_id', 'class_id', 'subject_id', 'day_of_week', 'period_no', 'combined_group_id']);
 
         return Inertia::render('LessonReport/Index', [
@@ -210,7 +219,7 @@ class LessonReportController extends Controller
             'substitutions' => $substitutions,
             'lopByEmployee' => $lopByEmployee,
             'academicWorkingDays' => $workingDays,
-            'academicOddCollegeDays' => $oddCollegeDays,
+            'academicSemesterCollegeDays' => $semesterCollegeDays,
             'timetableSlots' => $timetableSlots,
             'filters' => request()->only(['employee_id', 'class_id', 'subject_id', 'status', 'from_date', 'to_date']),
         ]);
@@ -221,7 +230,7 @@ class LessonReportController extends Controller
         $user = Auth::user();
 
         $deptEmployeeIds = $user->isHOD()
-            ? Employee::where('department_id', $user->department_id)->pluck('id')
+            ? Employee::whereIn('department_id', $user->managedDepartmentIds())->pluck('id')
             : null;
 
         $plans = LessonPlan::select([
@@ -263,8 +272,10 @@ class LessonReportController extends Controller
         $filename = 'lesson_reports_' . now()->format('Ymd_His') . '.csv';
 
         $headers = [
-            'Content-Type' => 'text/csv',
+            'Content-Type' => 'text/csv; charset=UTF-8',
             'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'no-store, private',
         ];
 
         $dayLabels = [1 => 'I', 2 => 'II', 3 => 'III', 4 => 'IV', 5 => 'V', 6 => 'VI'];
@@ -316,6 +327,44 @@ class LessonReportController extends Controller
         audit_log('lesson_report_export', "Exported lesson reports to CSV: {$filename}");
 
         return response()->stream($callback, 200, $headers);
+    }
+
+    public function update(LessonPlan $lessonPlan)
+    {
+        $user = Auth::user();
+        if (! $user->isAdmin()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $data = request()->validate([
+            'class_id' => 'required|integer|exists:classes,id',
+            'subject_id' => 'required|integer|exists:subjects,id',
+            'plan_date' => 'required|date',
+            'day' => 'required|integer|between:1,6',
+            'period' => 'required|integer|between:1,12',
+            'unit' => 'nullable|string|max:100',
+            'topic' => 'required|string|max:255',
+            'description' => 'nullable|string',
+        ]);
+
+        $lessonPlan->update($data);
+        audit_log('lesson_report_update', "Admin updated lesson report #{$lessonPlan->id}: {$data['topic']}");
+
+        return redirect()->back()->with('success', 'Lesson report updated successfully');
+    }
+
+    public function destroy(LessonPlan $lessonPlan)
+    {
+        $user = Auth::user();
+        if (! $user->isAdmin()) {
+            abort(403, 'Unauthorized');
+        }
+
+        DB::table('lesson_plan_classes')->where('lesson_plan_id', $lessonPlan->id)->delete();
+        $lessonPlan->delete();
+        audit_log('lesson_report_delete', "Admin deleted lesson report #{$lessonPlan->id}");
+
+        return redirect()->back()->with('success', 'Lesson report deleted successfully');
     }
 
     /**

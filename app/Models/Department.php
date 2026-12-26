@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Services\DashboardCacheService;
 use App\Services\ReferenceCache;
+use App\Services\TimetableCacheService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
@@ -15,8 +17,14 @@ class Department extends Model
 
     protected static function booted(): void
     {
-        static::saved(fn () => ReferenceCache::flushAll());
-        static::deleted(fn () => ReferenceCache::flushAll());
+        $flush = static function (): void {
+            ReferenceCache::flushAll();
+            TimetableCacheService::invalidate();
+            DashboardCacheService::invalidate();
+        };
+
+        static::saved($flush);
+        static::deleted($flush);
     }
 
     public function employees()

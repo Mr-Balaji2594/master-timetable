@@ -1,9 +1,10 @@
 import { Head, usePage, router } from "@inertiajs/react";
-import { Card, Button, Modal, Form, Row, Col } from "react-bootstrap";
+import { Card, Button, Modal, Form, Row, Col, Badge } from "react-bootstrap";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+import Select2 from "../../Components/Select2";
 import Select2Field from "../../Components/Select2Field";
 import FormField from "../../Components/FormField";
 import DataTable from "../../Components/DataTable";
@@ -74,12 +75,15 @@ export default function Index({ classes, departments }) {
     const { auth, settings } = usePage().props;
     const user = auth?.user;
     const startMonth = Number(settings?.academic_year_start_month) || 6;
-    const canManage = ["admin", "super_admin", "principal"].includes(
+    const canManage = ["admin", "principal"].includes(
         user?.role,
     );
     const [show, setShow] = useState(false);
     const [edit, setEdit] = useState(null);
     const [viewOnly, setViewOnly] = useState(false);
+    const [filterProgram, setFilterProgram] = useState("");
+    const [filterDept, setFilterDept] = useState("");
+    const [filterYear, setFilterYear] = useState("");
     const {
         control,
         handleSubmit,
@@ -213,10 +217,65 @@ export default function Index({ classes, departments }) {
         if (result.isConfirmed) router.delete(`/classes/${cls.id}`);
     };
 
+    const stats = useMemo(() => {
+        const total = classes.length;
+        const ug = classes.filter((c) => c.program_type === "UG").length;
+        const pg = classes.filter((c) => c.program_type === "PG").length;
+        const active = classes.filter((c) => c.year !== "Passed Out").length;
+        const passedOut = total - active;
+        return { total, ug, pg, active, passedOut };
+    }, [classes]);
+
+    const filteredClasses = useMemo(() => {
+        return classes.filter((c) => {
+            if (filterProgram === "ACTIVE" && c.year === "Passed Out") {
+                return false;
+            }
+            if (
+                (filterProgram === "UG" || filterProgram === "PG") &&
+                c.program_type !== filterProgram
+            ) {
+                return false;
+            }
+            if (filterDept && String(c.department_id) !== String(filterDept)) {
+                return false;
+            }
+            if (filterYear && c.year !== filterYear) {
+                return false;
+            }
+            return true;
+        });
+    }, [classes, filterProgram, filterDept, filterYear]);
+
+    const hasActiveFilters = Boolean(filterProgram || filterDept || filterYear);
+    const clearFilters = () => {
+        setFilterProgram("");
+        setFilterDept("");
+        setFilterYear("");
+    };
+
     const columns = useMemo(
         () => [
-            { header: "Name", accessorKey: "name" },
-            { header: "Department", accessorKey: "department.name" },
+            {
+                header: "Name",
+                accessorKey: "name",
+                cell: ({ getValue }) => (
+                    <span className="fw-semibold">{getValue()}</span>
+                ),
+            },
+            {
+                header: "Department",
+                accessorKey: "department.name",
+                cell: ({ getValue }) =>
+                    getValue() ? (
+                        <span className="text-muted small">
+                            <i className="bi bi-diagram-3 me-1"></i>
+                            {getValue()}
+                        </span>
+                    ) : (
+                        "—"
+                    ),
+            },
             {
                 header: "Program",
                 accessorKey: "program_type",
@@ -231,7 +290,18 @@ export default function Index({ classes, departments }) {
                         "—"
                     ),
             },
-            { header: "Batch Year", accessorKey: "batch_year" },
+            {
+                header: "Batch Year",
+                accessorKey: "batch_year",
+                cell: ({ getValue }) =>
+                    getValue() ? (
+                        <span className="font-monospace small">
+                            {getValue()}
+                        </span>
+                    ) : (
+                        "—"
+                    ),
+            },
             {
                 header: "Academic Year",
                 accessorKey: "year",
@@ -244,7 +314,13 @@ export default function Index({ classes, departments }) {
                             </span>
                         );
                     }
-                    return val || "—";
+                    return val ? (
+                        <Badge bg="light" text="dark" className="border">
+                            Year {val}
+                        </Badge>
+                    ) : (
+                        "—"
+                    );
                 },
             },
             {
@@ -318,33 +394,182 @@ export default function Index({ classes, departments }) {
             <Head title="Classes - Master Timetable" />
             <FlashAlert message={usePage().props.flash?.success} />
 
+            <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+                <div>
+                    <h4 className="mb-1 fw-bold">
+                        <i className="bi bi-building me-2 text-primary"></i>
+                        Classes
+                    </h4>
+                    <p className="text-muted small mb-0">
+                        Manage academic classes, batches, program types, and
+                        classroom locations across departments.
+                    </p>
+                </div>
+                {canManage && (
+                    <div className="d-flex gap-2">
+                        <Button
+                            variant="outline-primary"
+                            size="sm"
+                            onClick={() =>
+                                router.post(
+                                    "/classes/promote",
+                                    {},
+                                    { preserveState: true },
+                                )
+                            }
+                        >
+                            <i className="bi bi-arrow-up-circle me-1"></i>
+                            Sync Promotion
+                        </Button>
+                        <Button size="sm" onClick={openCreate}>
+                            <i className="bi bi-plus-lg me-1"></i>Add Class
+                        </Button>
+                    </div>
+                )}
+            </div>
+
+            <Row className="g-3 mb-3">
+                <Col xs={6} md={3}>
+                    <Card
+                        className={`stat-card h-100 ${filterProgram === "" ? "border border-primary border-2" : ""}`}
+                        role="button"
+                        onClick={() => setFilterProgram("")}
+                    >
+                        <Card.Body className="text-center">
+                            <div className="stat-icon bg-primary bg-opacity-10 text-primary">
+                                <i className="bi bi-building"></i>
+                            </div>
+                            <div className="stat-value">{stats.total}</div>
+                            <p className="stat-label">Total Classes</p>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col xs={6} md={3}>
+                    <Card
+                        className={`stat-card h-100 ${filterProgram === "ACTIVE" ? "border border-success border-2" : ""}`}
+                        role="button"
+                        onClick={() =>
+                            setFilterProgram((prev) =>
+                                prev === "ACTIVE" ? "" : "ACTIVE",
+                            )
+                        }
+                    >
+                        <Card.Body className="text-center">
+                            <div className="stat-icon bg-success bg-opacity-10 text-success">
+                                <i className="bi bi-check-circle"></i>
+                            </div>
+                            <div className="stat-value">{stats.active}</div>
+                            <p className="stat-label">
+                                Active ({stats.passedOut} Passed Out)
+                            </p>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col xs={6} md={3}>
+                    <Card
+                        className={`stat-card h-100 ${filterProgram === "UG" ? "border border-info border-2" : ""}`}
+                        role="button"
+                        onClick={() =>
+                            setFilterProgram((prev) =>
+                                prev === "UG" ? "" : "UG",
+                            )
+                        }
+                    >
+                        <Card.Body className="text-center">
+                            <div className="stat-icon bg-info bg-opacity-10 text-info">
+                                <i className="bi bi-mortarboard"></i>
+                            </div>
+                            <div className="stat-value">{stats.ug}</div>
+                            <p className="stat-label">UG Programs</p>
+                        </Card.Body>
+                    </Card>
+                </Col>
+                <Col xs={6} md={3}>
+                    <Card
+                        className={`stat-card h-100 ${filterProgram === "PG" ? "border border-warning border-2" : ""}`}
+                        role="button"
+                        onClick={() =>
+                            setFilterProgram((prev) =>
+                                prev === "PG" ? "" : "PG",
+                            )
+                        }
+                    >
+                        <Card.Body className="text-center">
+                            <div className="stat-icon bg-warning bg-opacity-10 text-warning">
+                                <i className="bi bi-award"></i>
+                            </div>
+                            <div className="stat-value">{stats.pg}</div>
+                            <p className="stat-label">PG Programs</p>
+                        </Card.Body>
+                    </Card>
+                </Col>
+            </Row>
+
             <Card>
                 <Card.Body>
                     <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-                        <h5 className="mb-0">All Classes</h5>
-                        {canManage && (
-                            <div className="d-flex gap-2">
-                                <Button
-                                    variant="outline-primary"
-                                    size="sm"
-                                    onClick={() =>
-                                        router.post(
-                                            "/classes/promote",
-                                            {},
-                                            { preserveState: true },
-                                        )
-                                    }
-                                >
-                                    <i className="bi bi-arrow-up-circle me-1"></i>
-                                    Sync Promotion
-                                </Button>
-                                <Button size="sm" onClick={openCreate}>
-                                    <i className="bi bi-plus-lg me-1"></i>Add
-                                </Button>
+                        <div className="d-flex flex-wrap align-items-center gap-2">
+                            <h5 className="mb-0 me-2">All Classes</h5>
+                            <Badge bg="light" text="dark" className="border">
+                                Showing {filteredClasses.length} of{" "}
+                                {classes.length}
+                            </Badge>
+                        </div>
+                        <div className="d-flex flex-wrap align-items-center gap-2">
+                            <div className="d-flex flex-wrap gap-1">
+                                {["", "I", "II", "III", "Passed Out"].map(
+                                    (yr) => (
+                                        <Button
+                                            key={yr || "all"}
+                                            size="sm"
+                                            variant={
+                                                filterYear === yr
+                                                    ? "primary"
+                                                    : "outline-secondary"
+                                            }
+                                            className="rounded-pill px-2 py-1"
+                                            onClick={() => setFilterYear(yr)}
+                                        >
+                                            {yr === ""
+                                                ? "All Years"
+                                                : yr === "Passed Out"
+                                                  ? "Passed Out"
+                                                  : `Yr ${yr}`}
+                                        </Button>
+                                    ),
+                                )}
                             </div>
-                        )}
+                            <div style={{ minWidth: 200 }}>
+                                <Select2
+                                    value={filterDept}
+                                    onChange={(v) =>
+                                        setFilterDept(String(v ?? ""))
+                                    }
+                                    options={departments.map((d) => ({
+                                        value: String(d.id),
+                                        label: d.name,
+                                    }))}
+                                    placeholder="All Departments"
+                                    isClearable
+                                />
+                            </div>
+                            {hasActiveFilters && (
+                                <Button
+                                    size="sm"
+                                    variant="outline-danger"
+                                    onClick={clearFilters}
+                                >
+                                    <i className="bi bi-x-circle me-1"></i>
+                                    Clear
+                                </Button>
+                            )}
+                        </div>
                     </div>
-                    <DataTable data={classes} columns={columns} searchable />
+                    <DataTable
+                        data={filteredClasses}
+                        columns={columns}
+                        searchable
+                    />
                 </Card.Body>
             </Card>
 

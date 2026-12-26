@@ -14,7 +14,7 @@ class TimetableSlot extends Model
 
     protected $fillable = [
         'class_id', 'subject_id', 'employee_id',
-        'day_of_week', 'period_no', 'semester', 'combined_group_id', 'room_no',
+        'day_of_week', 'period_no', 'semester', 'combined_group_id', 'is_split', 'room_no',
         'status', 'hod_approved_by', 'hod_approved_at',
         'principal_approved_by', 'principal_approved_at',
     ];
@@ -22,12 +22,18 @@ class TimetableSlot extends Model
     protected function casts(): array
     {
         return [
+            'is_split' => 'boolean',
             'hod_approved_at' => 'datetime',
             'principal_approved_at' => 'datetime',
         ];
     }
 
     public function class()
+    {
+        return $this->belongsTo(SchoolClass::class, 'class_id');
+    }
+
+    public function schoolClass()
     {
         return $this->belongsTo(SchoolClass::class, 'class_id');
     }

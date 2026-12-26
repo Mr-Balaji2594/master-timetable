@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from 'react'
+import { usePage } from '@inertiajs/react'
 import { Card, Form, Row, Col, Pagination, Dropdown, Button } from 'react-bootstrap'
 import {
   useReactTable,
@@ -34,6 +35,16 @@ export const formatDate = (value) => {
   return value
 }
 
+const dateAwareFilterFn = (row, columnId, filterValue) => {
+  const query = String(filterValue ?? '').trim().toLowerCase()
+  if (!query) return true
+  const raw = row.getValue(columnId)
+  if (raw === null || raw === undefined) return false
+  const rawStr = String(raw).toLowerCase()
+  const fmtStr = String(formatDate(raw) ?? '').toLowerCase()
+  return rawStr.includes(query) || fmtStr.includes(query)
+}
+
 export default function DataTable({
   data = [],
   columns = [],
@@ -54,6 +65,12 @@ export default function DataTable({
   enableColumnFilters = true,
   exportFilename = 'export',
 }) {
+  const { settings } = usePage().props
+  const showTableTools = Boolean(settings?.table_tools_enabled)
+  const canExport = showTableTools && enableExport
+  const canColumnToggle = showTableTools && enableColumnToggle
+  const canReset = showTableTools && enableReset
+
   const [sorting, setSorting] = useState([])
   const [globalFilter, setGlobalFilter] = useState('')
   const [columnFilters, setColumnFilters] = useState([])
@@ -65,6 +82,7 @@ export default function DataTable({
       const originalCell = col.cell
       return {
         ...col,
+        filterFn: col.filterFn || dateAwareFilterFn,
         cell: (info) => {
           const val = info.getValue()
           const formatted = formatDate(val)
@@ -93,6 +111,7 @@ export default function DataTable({
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
+    globalFilterFn: dateAwareFilterFn,
     getPaginationRowModel: getPaginationRowModel(),
     // Don't bounce back to page 1 when data changes after an update / delete
     // / approve / etc. The page index is clamped below instead.
@@ -238,9 +257,9 @@ export default function DataTable({
             </div>
           )}
 
-          {enableExport || enableColumnToggle || enableReset ? (
+          {canExport || canColumnToggle || canReset ? (
             <div className="dataTables_buttons">
-              {enableExport && (
+              {canExport && (
                 <>
                   <Button size="sm" variant="outline-primary" onClick={exportCsv}>
                     <i className="bi bi-filetype-csv me-1"></i>Export
@@ -250,7 +269,7 @@ export default function DataTable({
                   </Button>
                 </>
               )}
-              {enableColumnToggle && (
+              {canColumnToggle && (
                 <Dropdown align="end">
                   <Dropdown.Toggle size="sm" variant="outline-secondary">
                     <i className="bi bi-layout-sidebar me-1"></i>Columns
@@ -269,7 +288,7 @@ export default function DataTable({
                   </Dropdown.Menu>
                 </Dropdown>
               )}
-              {enableReset && (
+              {canReset && (
                 <Button size="sm" variant="outline-danger" onClick={resetAll}>
                   <i className="bi bi-arrow-counterclockwise me-1"></i>Reset
                 </Button>
