@@ -42,18 +42,28 @@ class ResourceController extends Controller
             ->limit(500)
             ->get()
             ->map(function ($request) {
-                $firstItem = $request->items->first();
+                $firstItem = $request->items->sortBy('booking_start')->first();
+                $lastItem = $request->items->sortBy('booking_start')->last();
+                $startDate = $firstItem?->booking_start?->format('Y-m-d') ?? '-';
+                $endDate = $lastItem?->booking_start?->format('Y-m-d') ?? $startDate;
+                $uniqueResources = $request->items
+                    ->map(fn($item) => $item->resourceUnit?->unit_number)
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->implode(', ');
                 return [
                     'id' => $request->id,
                     'uuid' => $request->uuid,
                     'request_number' => $request->request_number ?? 'BR-' . str_pad($request->id, 6, '0', STR_PAD_LEFT),
-                    'date' => $firstItem?->booking_start?->format('Y-m-d') ?? '-',
+                    'date' => $startDate,
+                    'end_date' => $endDate !== $startDate ? $endDate : null,
                     'start_time' => $firstItem?->booking_start?->format('H:i'),
                     'end_time' => $firstItem?->booking_end?->format('H:i'),
                     'time' => $firstItem ? ($firstItem->booking_start->format('H:i') . ' - ' . $firstItem->booking_end->format('H:i')) : '-',
-                    'resources' => $request->items->map(fn($item) => $item->resourceUnit?->unit_number ?? '-')->implode(', '),
+                    'resources' => $uniqueResources ?: '-',
                     'resource_type' => $firstItem?->resourceUnit?->resource?->resource_type ?? '',
-                    'resource_unit_ids' => $request->items->pluck('resource_unit_id')->map(fn($id) => (int) $id)->values(),
+                    'resource_unit_ids' => $request->items->pluck('resource_unit_id')->map(fn($id) => (int) $id)->unique()->values(),
                     'purpose' => $request->purpose,
                     'description' => $request->description,
                     'status' => $request->status,

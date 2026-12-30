@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AcademicCalendar;
 use App\Models\BookingRequest;
 use App\Models\BookingRequestItem;
 use App\Models\ResourceUnit;
@@ -207,6 +208,22 @@ class BookingRequestController extends Controller
             return back()->withErrors(['resource_unit_ids' => 'One or more selected units do not belong to the chosen active resource type.']);
         }
 
+        // Build list of booking dates (single date or range skipping holidays)
+        $dates = [$data['date']];
+        if (! empty($data['end_date']) && $data['end_date'] > $data['date']) {
+            $workingMap = AcademicCalendar::workingDayMap();
+            $dates = [];
+            foreach (\Illuminate\Support\Carbon::parse($data['date'])->daysUntil(\Illuminate\Support\Carbon::parse($data['end_date'])) as $d) {
+                $ds = $d->toDateString();
+                if ($workingMap !== [] ? isset($workingMap[$ds]) : ! $d->isSunday()) {
+                    $dates[] = $ds;
+                }
+            }
+            if ($dates === []) {
+                return back()->withErrors(['end_date' => 'Selected date range contains no working days in the Academic Calendar.']);
+            }
+        }
+
         // Generate request number: ATASC/SHB/YEAR/MONTH/DEPARTMENTCODE/NUM
         $department = $user->department;
         $deptCode = $department->code ?? '00';
@@ -214,12 +231,15 @@ class BookingRequestController extends Controller
         $month = now()->format('m');
         $prefix = "ATASC/SHB/{$year}/{$month}/{$deptCode}/";
 
-        $bookingRequest = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $resourceUnitIds, $prefix) {
-            $this->assertNoUnitConflicts(
-                $resourceUnitIds,
-                $data['date'] . ' ' . $data['start_time'],
-                $data['date'] . ' ' . $data['end_time']
-            );
+        $bookingRequest = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $resourceUnitIds, $prefix, $dates) {
+            // Check conflicts for every date up front so the whole range stays atomic.
+            foreach ($dates as $bookingDate) {
+                $this->assertNoUnitConflicts(
+                    $resourceUnitIds,
+                    $bookingDate . ' ' . $data['start_time'],
+                    $bookingDate . ' ' . $data['end_time']
+                );
+            }
 
             // Order by id DESC (not lexicographical request_number) so numbers past 99 never collide.
             $lastRequest = BookingRequest::where('request_number', 'like', $prefix . '%')
@@ -232,6 +252,10 @@ class BookingRequestController extends Controller
                 : 0;
             $requestNumber = $prefix . str_pad((string) ($lastNum + 1), 2, '0', STR_PAD_LEFT);
 
+            $now = now();
+            $lastDate = $dates[count($dates) - 1];
+
+            // Create ONE BookingRequest holding BookingRequestItem rows for every date & unit.
             $created = BookingRequest::create([
                 'request_number' => $requestNumber,
                 'employee_id' => $user->id,
@@ -239,29 +263,33 @@ class BookingRequestController extends Controller
                 'purpose' => $data['purpose'],
                 'description' => $data['description'] ?? null,
                 'status' => 'pending_approval',
-                'requested_at' => now(),
+                'requested_at' => $now,
                 'approved_at' => null,
                 'rejected_at' => null,
                 'cancelled_at' => null,
                 'completed_at' => null,
                 'admin_id' => null,
                 'remarks' => null,
-                'expires_at' => $data['date'] . ' ' . $data['end_time'],
+                'expires_at' => $lastDate . ' ' . $data['end_time'],
             ]);
 
             if ($resourceUnitIds !== []) {
-                $now = now();
-                $startDt = $data['date'] . ' ' . $data['start_time'];
-                $endDt = $data['date'] . ' ' . $data['end_time'];
-                $items = array_map(fn ($unitId) => [
-                    'booking_request_id' => $created->id,
-                    'resource_unit_id' => $unitId,
-                    'booking_start' => $startDt,
-                    'booking_end' => $endDt,
-                    'status' => 'pending',
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ], $resourceUnitIds);
+                $items = [];
+                foreach ($dates as $bookingDate) {
+                    $startDt = $bookingDate . ' ' . $data['start_time'];
+                    $endDt = $bookingDate . ' ' . $data['end_time'];
+                    foreach ($resourceUnitIds as $unitId) {
+                        $items[] = [
+                            'booking_request_id' => $created->id,
+                            'resource_unit_id' => $unitId,
+                            'booking_start' => $startDt,
+                            'booking_end' => $endDt,
+                            'status' => 'pending',
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ];
+                    }
+                }
 
                 BookingRequestItem::insert($items);
             }
@@ -270,6 +298,13 @@ class BookingRequestController extends Controller
         });
 
         $requestNumber = $bookingRequest->request_number;
+        $dayCount = count($dates);
+        if ($dayCount > 1) {
+            audit_log('booking_request_create', "Created range booking request {$requestNumber} ({$dates[0]} to {$dates[$dayCount - 1]}, {$dayCount} days) by employee {$user->emp_id}");
+            return redirect()->route('resource-booking.index')
+                ->with('success', "Booking request {$requestNumber} submitted for {$dates[0]} to {$dates[$dayCount - 1]} ({$dayCount} working days). Pending approval.");
+        }
+
         audit_log('booking_request_create', "Created booking request: {$requestNumber} by employee {$user->emp_id}");
 
         return redirect()->route('resource-booking.index')
@@ -345,8 +380,11 @@ class BookingRequestController extends Controller
     {
         $user = Auth::user();
 
-        if (! $user->isAdmin()) {
-            abort(403, 'Only administrators can delete booking requests.');
+        $isOwnerPending = (int) $bookingRequest->employee_id === (int) $user->id
+            && $bookingRequest->status === 'pending_approval';
+
+        if (! $user->isAdmin() && ! $isOwnerPending) {
+            abort(403, 'You can only delete your own pending booking requests before approval.');
         }
 
         if (! in_array($bookingRequest->status, ['pending_approval', 'cancelled', 'expired'], true)) {
@@ -415,13 +453,22 @@ class BookingRequestController extends Controller
             return back()->withErrors(['status' => 'This request cannot be rejected.']);
         }
 
-        $remarks = $request->validate(['remarks' => 'nullable|string|max:1000'])['remarks'] ?? '';
+        $validated = $request->validate([
+            'remarks' => 'required|string|max:1000',
+        ], [
+            'remarks.required' => 'Please provide a reason for rejecting this booking request.',
+        ]);
+        $remarks = trim($validated['remarks']);
+
+        if ($remarks === '') {
+            return back()->withErrors(['remarks' => 'Please provide a reason for rejecting this booking request.']);
+        }
 
         $result = $this->approvalService->reject($bookingRequest, $user, $remarks);
         \App\Services\NotificationService::notify(
             (int) $bookingRequest->employee_id,
             'Resource Booking Rejected',
-            "Your booking request ({$bookingRequest->purpose}) was rejected." . ($remarks !== '' ? " Reason: {$remarks}" : ''),
+            "Your booking request ({$bookingRequest->purpose}) was rejected. Reason: {$remarks}",
             'danger',
             "/resource-booking/{$bookingRequest->id}"
         );

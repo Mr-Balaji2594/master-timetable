@@ -74,20 +74,6 @@ return [
                     'rules' => ['boolean'],
                     'help' => 'When enabled, displays Export, Copy, Columns, and Reset buttons on all data tables.',
                 ],
-                'hod_forward_window_enabled' => [
-                    'label' => 'Enforce HOD forward/approval window',
-                    'type' => 'boolean',
-                    'default' => true,
-                    'rules' => ['boolean'],
-                    'help' => 'When enabled, HODs can only forward or approve Leave, Lesson Plan, and Timetable requests within the configured number of days.',
-                ],
-                'hod_forward_window_days' => [
-                    'label' => 'HOD forward/approval window (days)',
-                    'type' => 'number',
-                    'default' => 3,
-                    'rules' => ['required', 'integer', 'min:1', 'max:30'],
-                    'help' => 'Number of days within which an HOD can forward/approve requests to the Principal (e.g. 3 = today and the previous 2 days).',
-                ],
                 'maintenance_mode_enabled' => [
                     'label' => 'Maintenance mode (block logins)',
                     'type' => 'boolean',
@@ -185,10 +171,24 @@ return [
         ],
 
         'leave' => [
-            'label' => 'Leave & Lesson Plans',
+            'label' => 'Leave, Entry & Approval Windows',
             'icon' => 'calendar-check',
-            'description' => 'Defaults for new staff accounts and the lesson-plan entry window.',
+            'description' => 'Defaults for new staff accounts, staff entry date windows, and the HOD forward/approval window.',
             'fields' => [
+                'hod_forward_window_enabled' => [
+                    'label' => 'Enforce HOD forward/approval window',
+                    'type' => 'boolean',
+                    'default' => true,
+                    'rules' => ['boolean'],
+                    'help' => 'When enabled, HODs can only forward or approve Leave, Lesson Plan, and Timetable requests within the configured number of days.',
+                ],
+                'hod_forward_window_days' => [
+                    'label' => 'HOD forward/approval window (days)',
+                    'type' => 'number',
+                    'default' => 3,
+                    'rules' => ['required', 'integer', 'min:1', 'max:30'],
+                    'help' => 'Number of days within which an HOD can forward/approve requests to the Principal (e.g. 3 = today and the previous 2 days).',
+                ],
                 'lesson_plan_entry_window_enabled' => [
                     'label' => 'Restrict lesson-plan entry dates',
                     'type' => 'boolean',
@@ -230,6 +230,13 @@ return [
                     'default' => 3,
                     'rules' => ['required', 'integer', 'min:1', 'max:30'],
                     'help' => 'Non-admin users may edit or delete a timetable slot up to this many days after it was created.',
+                ],
+                'resource_booking_allow_today' => [
+                    'label' => 'Allow current day (today) resource booking',
+                    'type' => 'boolean',
+                    'default' => false,
+                    'rules' => ['boolean'],
+                    'help' => 'When enabled, staff and HODs can apply for resource bookings on today\'s date. When disabled, bookings are allowed for future dates (tomorrow or later) only.',
                 ],
                 'monthly_permission_limit' => [
                     'label' => 'Monthly permission limit',

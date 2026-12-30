@@ -26,7 +26,7 @@ const schema = z.object({
 });
 
 export default function Index({ subjects, departments }) {
-    const { auth } = usePage().props;
+    const { auth, flash } = usePage().props;
     const user = auth?.user;
     const canManage = ["admin", "principal", "hod"].includes(
         user?.role,
@@ -335,7 +335,8 @@ export default function Index({ subjects, departments }) {
     return (
         <AuthenticatedLayout>
             <Head title="Subjects - Master Timetable" />
-            <FlashAlert message={usePage().props.flash?.success} />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
                 <div>
@@ -515,7 +516,7 @@ export default function Index({ subjects, departments }) {
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
                             <Col md={6}>
                                 <FormField

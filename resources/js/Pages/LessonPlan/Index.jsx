@@ -11,7 +11,7 @@ import DataTable, { formatDate } from '../../Components/DataTable'
 import FormErrors from '../../Components/FormErrors'
 import FlashAlert from '../../Components/FlashAlert'
 import ActionGroup from '../../Components/ActionGroup'
-import { showConfirmCustom } from '../../Helpers/sweetAlert'
+import { showConfirmCustom, showError } from '../../Helpers/sweetAlert'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
 
 const romanNumerals = ['I', 'II', 'III', 'IV', 'V', 'VI']
@@ -85,7 +85,7 @@ const periodLabel = (p) => {
 export default function Index({ plans, classes, subjects, myClasses, mySubjects, myTimetable, academicDays }) {
     const { auth, flash, settings } = usePage().props
     const user = auth?.user
-    const isHod = user?.role === 'hod'
+    const isHod = Boolean(user?.acts_as_hod || user?.role === 'hod')
     const isPrincipalAdmin = ['principal', 'admin'].includes(user?.role)
     const isApprover = isHod || isPrincipalAdmin
     const windowEnabled = settings?.lesson_plan_entry_window_enabled ?? true
@@ -170,10 +170,10 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
 
     // Day comes from the academic calendar's day order for the selected date.
     useEffect(() => {
-        if (!watchPlanDate) return
+        if (edit || !watchPlanDate) return
         const dayOrder = academicDays?.[watchPlanDate]
         setValue('day', dayOrder ? String(dayOrder) : '', { shouldValidate: false })
-    }, [watchPlanDate, academicDays, setValue])
+    }, [watchPlanDate, academicDays, setValue, edit])
 
     // Period options are limited to the periods the teacher actually teaches
     // on the selected day (from their own timetable).
@@ -193,7 +193,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
     // Select the first scheduled period for the day when none is chosen yet
     // (or the current one is not in the teacher's timetable for that day).
     useEffect(() => {
-        if (!watchDay) return
+        if (edit || !watchDay) return
         const periods = [...new Set(
             (myTimetable || [])
                 .filter(s => String(s.day) === String(watchDay))
@@ -204,12 +204,12 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         if (!current || !periods.map(String).includes(current)) {
             setValue('period', String(periods[0]), { shouldValidate: false })
         }
-    }, [watchDay, myTimetable])
+    }, [watchDay, myTimetable, edit])
 
     // Auto-fill Class/Subject (and semester) from the timetable slot that
     // matches the selected day + period.
     useEffect(() => {
-        if (!watchDay || !watchPeriod) return
+        if (edit || !watchDay || !watchPeriod) return
         const slot = (myTimetable || []).find(
             s => String(s.day) === String(watchDay) && String(s.period) === String(watchPeriod)
         )
@@ -217,7 +217,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         setValue('class_id', String(slot.class_id), { shouldValidate: false })
         setValue('subject_id', String(slot.subject_id), { shouldValidate: false })
         if (slot.semester) setValue('semester', slot.semester, { shouldValidate: false })
-    }, [watchDay, watchPeriod, myTimetable])
+    }, [watchDay, watchPeriod, myTimetable, edit])
 
     const watchClass = watch('class_id')
     const combinedClassIds = combined.map(c => String(c))
@@ -393,22 +393,24 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         })
     }
     const openEdit = (lp) => {
+        setEdit(lp)
         reset({
-            ...lp,
-            plan_date: lp.plan_date || '',
-            class_id: String(lp.class_id ?? ''),
-            subject_id: String(lp.subject_id ?? ''),
-            day: String(lp.day ?? ''),
-            period: String(lp.period ?? ''),
-            period_to: lp.period_to ? String(lp.period_to) : '',
+            plan_date: lp.plan_date ? String(lp.plan_date).slice(0, 10) : '',
+            class_id: lp.class_id != null ? String(lp.class_id) : '',
+            subject_id: lp.subject_id != null ? String(lp.subject_id) : '',
+            day: lp.day != null ? String(lp.day) : '',
+            period: lp.period != null ? String(lp.period) : '',
+            period_to: lp.period_to != null ? String(lp.period_to) : '',
             semester: lp.semester || '',
+            topic: lp.topic || '',
+            unit: lp.unit || '',
             co_code: lp.co_code || '',
             bloom_level: lp.bloom_level || '',
+            description: lp.description || '',
             resource_url: lp.resource_url || '',
-            employee_id: String(lp.employee_id ?? ''),
+            employee_id: lp.employee_id != null ? String(lp.employee_id) : String(user.id),
         })
         setCombined((lp.combined_classes || []).map(c => c.id))
-        setEdit(lp)
         setAttachmentFile(null)
         setShow(true)
     }
@@ -423,7 +425,12 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         }
         const payload = { ...cleaned, combined_classes: combinedPayload.length ? combinedPayload : [] }
         const done = () => { setShow(false); setEdit(null); setAttachmentFile(null); reset(defaults); setCombined([]) }
-        const onError = (serverErrors) => Object.entries(serverErrors).forEach(([k, msgs]) => setError(k, { message: Array.isArray(msgs) ? msgs[0] : msgs }))
+        const onError = (serverErrors) => {
+            const entries = Object.entries(serverErrors || {})
+            entries.forEach(([k, msgs]) => setError(k, { message: Array.isArray(msgs) ? msgs[0] : msgs }))
+            const firstMsg = entries.map(([, msgs]) => (Array.isArray(msgs) ? msgs[0] : msgs)).find(Boolean)
+            showError(firstMsg || 'Failed to save lesson plan. Please check the form and try again.')
+        }
         if (attachmentFile) {
             const fdPayload = edit ? { ...payload, attachment: attachmentFile, _method: 'put' } : { ...payload, attachment: attachmentFile }
             router.post(edit ? `/lesson-plans/${edit.id}` : '/lesson-plans', fdPayload, { onSuccess: done, onError, preserveState: true, forceFormData: true })
@@ -432,6 +439,11 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         } else {
             router.post('/lesson-plans', payload, { onSuccess: done, onError, preserveState: true })
         }
+    }, (invalidErrors) => {
+        const firstMsg = Object.values(invalidErrors || {})
+            .map((e) => e?.message)
+            .find(Boolean)
+        showError(firstMsg || 'Please fix the highlighted fields before saving.')
     })
 
     const kpiCounts = useMemo(() => {
@@ -474,7 +486,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         if (['approved', 'rejected'].includes(s)) return false
         if (isPlanManager) return true
         const isOwner = user?.id === lp.employee_id
-        const isDeptHod = user?.role === 'hod' && lp.employee_id !== user.id
+        const isDeptHod = isHod && lp.employee_id !== user.id
         if (!isOwner && !isDeptHod) return false
         return user?.role === 'staff' ? s === 'pending_hod' : true
     }
@@ -482,7 +494,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
     const canDeletePlan = (lp) => {
         const s = lp.status || 'pending_hod'
         const isOwner = user?.id === lp.employee_id
-        const isDeptHod = user?.role === 'hod' && lp.employee_id !== user.id
+        const isDeptHod = isHod && lp.employee_id !== user.id
         const isManagement = ['admin', 'principal'].includes(user?.role)
         if (!(isOwner || isManagement || isDeptHod)) return false
         if (['approved', 'rejected'].includes(s)) return isManagement
@@ -528,6 +540,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
         <AuthenticatedLayout>
             <Head title="Lesson Plans - Master Timetable" />
             <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <Card>
                 <Card.Body>
@@ -712,7 +725,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                                         variant: 'outline-primary',
                                         onClick: () => openEdit(row.original),
                                     },
-                                    user?.role === 'hod' && row.original.employee_id !== user.id && row.original.status === 'pending_hod' && {
+                                    (isHod || isPrincipalAdmin) && row.original.employee_id !== user.id && (row.original.status || 'pending_hod') === 'pending_hod' && {
                                         key: 'forward',
                                         label: 'Forward',
                                         icon: 'bi-check',
@@ -722,17 +735,17 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                                             if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-hod`, {}, { preserveState: true })
                                         },
                                     },
-                                    user?.role === 'principal' && row.original.status === 'pending_principal' && {
+                                    ['principal', 'admin'].includes(user?.role) && ['pending_hod', 'pending_principal'].includes(row.original.status || 'pending_hod') && {
                                         key: 'approve',
                                         label: 'Approve',
-                                        icon: 'bi-check',
+                                        icon: 'bi-check2-all',
                                         variant: 'outline-success',
                                         onClick: async () => {
                                             const r = await showConfirmCustom({ title: 'Approve Plan?', text: 'Approve this lesson plan?', confirmText: 'Approve', confirmColor: '#198754' })
                                             if (r.isConfirmed) router.post(`/lesson-plans/${row.original.id}/approve-principal`, {}, { preserveState: true })
                                         },
                                     },
-                                    (['principal', 'admin'].includes(user?.role) || (user?.role === 'hod' && row.original.employee_id !== user.id)) && !['approved', 'rejected'].includes(row.original.status) && {
+                                    (isPrincipalAdmin || (isHod && row.original.employee_id !== user.id)) && !['approved', 'rejected'].includes(row.original.status) && {
                                         key: 'reject',
                                         label: 'Reject',
                                         icon: 'bi-x',
@@ -763,9 +776,9 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                 <Modal.Header closeButton><Modal.Title>{edit ? 'Edit' : 'Add'} Lesson Plan</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
-                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} min={minPlanDate} max={today()} /></Col>
+                            <Col md={4}><FormField name="plan_date" label="Date" type="date" control={control} errors={errors} min={edit ? undefined : minPlanDate} max={today()} /></Col>
                             <Col md={4}><Select2Field name="day" label="Day" control={control} errors={errors}
                                 options={dayOptions} isClearable={true} /></Col>
                             <Col md={4}><Select2Field name="period" label="Period" control={control} errors={errors}
@@ -1221,7 +1234,7 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                     )}
                 </Modal.Body>
                 <Modal.Footer>
-                    {detail && user?.role === 'hod' && detail.employee_id !== user.id && detail.status === 'pending_hod' && (
+                    {detail && (isHod || isPrincipalAdmin) && detail.employee_id !== user.id && (detail.status || 'pending_hod') === 'pending_hod' && (
                         <Button variant="success" onClick={async () => {
                             const r = await showConfirmCustom({ title: 'Forward Plan?', text: 'Forward this lesson plan to principal for approval?', confirmText: 'Forward', confirmColor: '#198754' })
                             if (r.isConfirmed) router.post(`/lesson-plans/${detail.id}/approve-hod`, {}, { onSuccess: () => setShowDetail(false), preserveState: true })
@@ -1229,12 +1242,12 @@ export default function Index({ plans, classes, subjects, myClasses, mySubjects,
                             <i className="bi bi-check me-1"></i>Forward
                         </Button>
                     )}
-                    {detail && user?.role === 'principal' && detail.status === 'pending_principal' && (
+                    {detail && ['principal', 'admin'].includes(user?.role) && ['pending_hod', 'pending_principal'].includes(detail.status || 'pending_hod') && (
                         <Button variant="success" onClick={async () => {
                             const r = await showConfirmCustom({ title: 'Approve Plan?', text: 'Approve this lesson plan?', confirmText: 'Approve', confirmColor: '#198754' })
                             if (r.isConfirmed) router.post(`/lesson-plans/${detail.id}/approve-principal`, {}, { onSuccess: () => setShowDetail(false), preserveState: true })
                         }}>
-                            <i className="bi bi-check me-1"></i>Approve
+                            <i className="bi bi-check2-all me-1"></i>Approve
                         </Button>
                     )}
                     <Button variant="secondary" onClick={() => setShowDetail(false)}>Close</Button>

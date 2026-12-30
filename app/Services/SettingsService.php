@@ -182,6 +182,7 @@ class SettingsService
             'leave_entry_window_days' => (int) $this->get('leave_entry_window_days', 3),
             'timetable_entry_window_enabled' => (bool) $this->get('timetable_entry_window_enabled', true),
             'timetable_entry_window_days' => (int) $this->get('timetable_entry_window_days', 3),
+            'resource_booking_allow_today' => (bool) $this->get('resource_booking_allow_today', false),
             'monthly_permission_limit' => (int) $this->get('monthly_permission_limit', 2),
             'permission_auto_half_day_enabled' => (bool) $this->get('permission_auto_half_day_enabled', true),
             'totp_enabled' => (bool) $this->get('totp_enabled', false),

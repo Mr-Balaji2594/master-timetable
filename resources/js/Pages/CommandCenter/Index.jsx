@@ -1,4 +1,4 @@
-import { Head, Link, router } from "@inertiajs/react";
+import { Head, Link, router, usePage } from "@inertiajs/react";
 import { useState } from "react";
 import {
     Alert,
@@ -18,6 +18,7 @@ import AuthenticatedLayout from "../../Layouts/Authenticated";
 const ROMAN = ["I", "II", "III", "IV", "V", "VI"];
 
 export default function Index({ board = {} }) {
+    const { flash } = usePage().props;
     const [pickedSub, setPickedSub] = useState({});
     const [busySlot, setBusySlot] = useState(null);
     const [autoBusy, setAutoBusy] = useState(false);
@@ -66,7 +67,8 @@ export default function Index({ board = {} }) {
     return (
         <AuthenticatedLayout>
             <Head title="Zero-Free-Class Command Center" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>

@@ -10,6 +10,7 @@ use App\Models\SubstitutionDuty;
 use App\Models\TimetableSlot;
 use App\Services\ReferenceCache;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class SubstitutionController extends Controller
@@ -63,12 +64,19 @@ class SubstitutionController extends Controller
     {
         $user = Auth::user();
         $hodDeptIds = $user->isHOD() ? $user->managedDepartmentIds() : [];
+        $activeSemester = strtolower(trim((string) setting('academic_semester', 'Odd')));
+        $semVariants = array_values(array_unique([$activeSemester, ucfirst($activeSemester), strtoupper($activeSemester)]));
 
         $substitutions = SubstitutionDuty::query()
             ->leftJoin('employees as orig', 'orig.id', '=', 'substitution_duties.original_employee_id')
             ->leftJoin('employees as sub', 'sub.id', '=', 'substitution_duties.substitute_employee_id')
             ->leftJoin('classes as cls', 'cls.id', '=', 'substitution_duties.class_id')
             ->leftJoin('subjects as subj', 'subj.id', '=', 'substitution_duties.subject_id')
+            ->when($activeSemester === 'odd', fn ($q) => $q->where(function ($q) use ($semVariants) {
+                $q->whereNull('subj.sem_mode')
+                    ->orWhere('subj.sem_mode', '')
+                    ->orWhereIn('subj.sem_mode', $semVariants);
+            }), fn ($q) => $q->whereIn('subj.sem_mode', $semVariants))
             ->when($user->isHOD(), fn ($q) => $q->where(function ($q) use ($user, $hodDeptIds) {
                 $q->whereIn('orig.department_id', $hodDeptIds)
                     ->orWhereIn('sub.department_id', $hodDeptIds)
@@ -79,7 +87,6 @@ class SubstitutionController extends Controller
                 $q->where('substitution_duties.substitute_employee_id', $user->id)
                     ->orWhere('substitution_duties.original_employee_id', $user->id);
             }))
-            ->when(!$user->isAdmin(), fn ($q) => $q->where('substitution_duties.compensated', false))
             ->orderByDesc('substitution_duties.leave_date')
             ->limit(500)
             ->toBase()
@@ -128,8 +135,6 @@ class SubstitutionController extends Controller
                 'department' => $c['department'] ? ['id' => $c['department']['id'], 'name' => $c['department']['name']] : null,
             ])
             ->values();
-
-        $activeSemester = strtolower(trim((string) setting('academic_semester', 'Odd')));
 
         $subjects = collect(ReferenceCache::subjects())
             ->filter(function ($s) use ($activeSemester) {
@@ -377,24 +382,42 @@ class SubstitutionController extends Controller
             return redirect()->back()->with('error', 'Substitution is already ' . $substitution->status);
         }
 
-        $substitution->update(['status' => 'completed']);
+        $autoCompensated = false;
 
-        if ($substitution->compensation_hours > 0) {
-            Compensation::create([
-                'original_employee_id' => $substitution->original_employee_id,
-                'substitute_employee_id' => $substitution->substitute_employee_id,
-                'class_id' => $substitution->class_id,
-                'subject_id' => $substitution->subject_id,
-                'day_of_week' => $substitution->day_of_week,
-                'period_no' => $substitution->period_no,
-                'leave_date' => $substitution->leave_date,
-                'status' => 'pending',
-            ]);
-        }
+        DB::transaction(function () use ($substitution, &$autoCompensated) {
+            $shouldCreateCompensation = ! $substitution->compensated
+                && (float) ($substitution->compensation_hours ?? 0) > 0;
 
-        audit_log('substitution_complete', "Completed substitution #{$substitution->id}");
+            $updates = ['status' => 'completed'];
 
-        return redirect()->back()->with('success', 'Substitution marked as completed');
+            if ($shouldCreateCompensation) {
+                // Consistent direction across the app:
+                // original_employee_id = owed to (the staff who covered the period)
+                // substitute_employee_id = repaying staff (the absent staff who owes it back)
+                Compensation::create([
+                    'original_employee_id' => $substitution->substitute_employee_id,
+                    'substitute_employee_id' => $substitution->original_employee_id,
+                    'class_id' => $substitution->class_id,
+                    'subject_id' => $substitution->subject_id,
+                    'day_of_week' => $substitution->day_of_week,
+                    'period_no' => $substitution->period_no,
+                    'leave_date' => $substitution->leave_date,
+                    'status' => 'pending',
+                ]);
+                $updates['compensated'] = true;
+                $autoCompensated = true;
+            }
+
+            $substitution->update($updates);
+        });
+
+        audit_log('substitution_complete', "Completed substitution #{$substitution->id}" . ($autoCompensated ? ' and created compensation' : ''));
+
+        $message = $autoCompensated
+            ? 'Substitution marked as completed and compensation created automatically'
+            : 'Substitution marked as completed';
+
+        return redirect()->back()->with('success', $message);
     }
 
     public function cancel(SubstitutionDuty $substitution)

@@ -29,9 +29,13 @@ class HandleInertiaRequests extends Middleware
                 'user' => $request->user()
                     ? array_merge(
                         $request->user()->only(['id', 'emp_id', 'name', 'role', 'department_id', 'is_active', 'must_change_password', 'photo_path']),
-                        ['managed_department_ids' => $request->user()->managedDepartmentIds()]
+                        [
+                            'managed_department_ids' => $request->user()->managedDepartmentIds(),
+                            'acts_as_hod' => $request->user()->actsAsHOD(),
+                        ]
                     )
                     : null,
+                'impersonating' => $request->session()->has('impersonator_id'),
                 'permissions' => fn () => $request->user()
                     ? AbacService::permissionsFor($request->user())
                     : [],

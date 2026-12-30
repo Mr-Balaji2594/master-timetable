@@ -397,6 +397,13 @@ export default function Index({ employees, departments, filters, assignableRoles
                             variant: isActive ? "outline-secondary" : "outline-success",
                             onClick: () => toggleStatus(emp),
                         },
+                        canManage && isActive && Number(emp.id) !== Number(auth?.user?.id) && auth?.user?.role === "admin" && !auth?.impersonating && {
+                            key: "impersonate",
+                            label: "Login As",
+                            icon: "bi-person-check",
+                            variant: "outline-dark",
+                            onClick: () => router.post(`/impersonate/${emp.id}`),
+                        },
                         canManage && {
                             key: "reset-pwd",
                             label: "Reset Password",
@@ -417,7 +424,7 @@ export default function Index({ employees, departments, filters, assignableRoles
                 },
             },
         ],
-        [canManage],
+        [canManage, auth?.user?.id, auth?.user?.role, auth?.impersonating],
     );
 
     const kpiCards = [
@@ -594,7 +601,7 @@ export default function Index({ employees, departments, filters, assignableRoles
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
                             <Col md={6}>
                                 <FormField

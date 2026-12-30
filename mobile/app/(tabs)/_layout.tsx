@@ -33,17 +33,13 @@ function TabIcon({
 }
 
 export default function TabsLayout() {
-  const { user, settings, can, moduleEnabled } = useAuth();
+  const { user, can, moduleEnabled } = useAuth();
   const { themeMode } = useAppStore();
   const isDark = themeMode === 'dark';
 
   const showTimetable = moduleEnabled('module_timetable_enabled') && can('timetable');
   const showLeave = moduleEnabled('module_leave_enabled') && can('leave');
   const showNotices = moduleEnabled('module_notices_enabled') && can('notices');
-  const instShort =
-    typeof settings?.institution_short_name === 'string' && settings.institution_short_name.trim()
-      ? settings.institution_short_name.trim()
-      : null;
 
   const headerBg = isDark ? '#0b1220' : '#ffffff';
   const headerText = isDark ? '#f8fafc' : '#142b4a';
@@ -83,7 +79,7 @@ export default function TabsLayout() {
         name="index"
         options={{
           title: 'Home',
-          headerTitle: user ? (instShort ? `${instShort} Dashboard` : 'Dashboard') : 'Master Timetable',
+          headerTitle: user ? 'Dashboard' : 'Master Timetable',
           tabBarIcon: ({ color, focused }) => (
             <TabIcon
               focused={focused}

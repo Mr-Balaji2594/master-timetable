@@ -68,7 +68,7 @@ class AcademicCalendar extends Model
         \App\Services\ReportCache::bump();
 
         if ($academicYear && $session) {
-            Cache::forget('academic_calendar_v1:' . md5($academicYear . '|' . $session));
+            Cache::forget('academic_calendar_v1:' . hash('sha256', $academicYear . '|' . $session));
         }
 
         try {
@@ -78,7 +78,7 @@ class AcademicCalendar extends Model
                 ->distinct()
                 ->get();
             foreach ($pairs as $p) {
-                Cache::forget('academic_calendar_v1:' . md5($p->academic_year . '|' . $p->session));
+                Cache::forget('academic_calendar_v1:' . hash('sha256', $p->academic_year . '|' . $p->session));
             }
         } catch (\Throwable) {
             // Ignore cache clear failures.

@@ -192,4 +192,115 @@ class CampusToolsController extends Controller
 
         return response()->json(['success' => true, 'data' => $items]);
     }
+
+    public function livePulse(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! $user->isAdmin() || ! \App\Services\AbacService::allows($user, 'live_pulse')) {
+            return response()->json(['success' => false, 'message' => 'Access denied.'], 403);
+        }
+
+        $tz = (string) setting('timezone', config('app.timezone', 'Asia/Kolkata'));
+        $now = now($tz);
+        $today = $now->toDateString();
+        $hhmm = $now->format('H:i');
+
+        $rawTimings = (string) setting('period_timings', '09:00-10:00, 10:00-11:00, 11:00-12:00, 12:00-13:00, 13:00-14:00, 14:00-15:00');
+        $timingList = array_values(array_filter(array_map('trim', explode(',', $rawTimings))));
+        $activePeriod = null;
+        $activeTimingLabel = null;
+
+        foreach ($timingList as $idx => $slotStr) {
+            if (preg_match('/^(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})$/', $slotStr, $m)) {
+                if ($hhmm >= $m[1] && $hhmm <= $m[2]) {
+                    $activePeriod = $idx + 1;
+                    $activeTimingLabel = $slotStr;
+                    break;
+                }
+            }
+        }
+
+        $workingMap = \App\Models\AcademicCalendar::workingDayMap();
+        $isWorkingDay = array_key_exists($today, $workingMap) ? true : ($now->dayOfWeek !== 0);
+        $dayOrder = $workingMap[$today] ?? ($isWorkingDay && $now->dayOfWeekIso <= 6 ? $now->dayOfWeekIso : null);
+
+        $liveClasses = [];
+        $freeRooms = [];
+
+        if ($isWorkingDay && $dayOrder !== null) {
+            $allRooms = TimetableSlot::forActiveSemester()
+                ->whereNotNull('room_no')
+                ->where('room_no', '!=', '')
+                ->distinct()
+                ->orderBy('room_no')
+                ->pluck('room_no')
+                ->all();
+
+            $occupied = [];
+            if ($activePeriod !== null) {
+                $subs = \App\Models\SubstitutionDuty::with('substituteEmployee:id,name')
+                    ->where('leave_date', $today)
+                    ->where('period_no', $activePeriod)
+                    ->where('status', '!=', 'cancelled')
+                    ->get()
+                    ->keyBy(fn ($s) => "{$s->original_employee_id}|{$s->class_id}|{$s->subject_id}");
+
+                $slots = TimetableSlot::with(['schoolClass:id,name,year', 'subject:id,code,name', 'employee:id,name'])
+                    ->where('day_of_week', $dayOrder)
+                    ->where('period_no', $activePeriod)
+                    ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'rejected'))
+                    ->forActiveSemester()
+                    ->orderBy('room_no')
+                    ->get();
+
+                foreach ($slots as $s) {
+                    $sub = $subs->get("{$s->employee_id}|{$s->class_id}|{$s->subject_id}");
+                    $room = trim((string) ($s->room_no ?: '—'));
+                    if ($room !== '—') {
+                        $occupied[strtolower($room)] = true;
+                    }
+                    $liveClasses[] = [
+                        'id' => (int) $s->id,
+                        'room_no' => $room,
+                        'class_name' => trim(($s->schoolClass?->name ?? '—') . ' ' . ($s->schoolClass?->year ?? '')),
+                        'subject_name' => $s->subject?->name ?? '—',
+                        'subject_code' => $s->subject?->code ?? '',
+                        'faculty_name' => $sub ? ($sub->substituteEmployee?->name ?? 'Substitute') : ($s->employee?->name ?? '—'),
+                        'is_substituted' => $sub !== null,
+                    ];
+                }
+            }
+
+            foreach ($allRooms as $r) {
+                if (! isset($occupied[strtolower(trim((string) $r))])) {
+                    $freeRooms[] = $r;
+                }
+            }
+        }
+
+        $notices = \App\Models\Notice::query()
+            ->whereNull('target_role')
+            ->whereNull('target_department_id')
+            ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>=', $today))
+            ->orderByDesc('is_pinned')
+            ->orderByDesc('created_at')
+            ->limit(8)
+            ->get(['id', 'title', 'priority'])
+            ->map(fn ($n) => ['id' => (int) $n->id, 'title' => $n->title, 'priority' => (string) $n->priority])
+            ->all();
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'today' => $today,
+                'day_order' => $dayOrder,
+                'active_period' => $activePeriod,
+                'active_timing_label' => $activeTimingLabel,
+                'is_working_day' => $isWorkingDay,
+                'live_classes' => $liveClasses,
+                'free_rooms' => $freeRooms,
+                'notices' => $notices,
+            ],
+        ]);
+    }
 }

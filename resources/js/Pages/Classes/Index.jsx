@@ -72,7 +72,7 @@ const floorOptions = ["Ground", "Floor 1", "Floor 2"].map((f) => ({
 }));
 
 export default function Index({ classes, departments }) {
-    const { auth, settings } = usePage().props;
+    const { auth, settings, flash } = usePage().props;
     const user = auth?.user;
     const startMonth = Number(settings?.academic_year_start_month) || 6;
     const canManage = ["admin", "principal"].includes(
@@ -392,7 +392,8 @@ export default function Index({ classes, departments }) {
     return (
         <AuthenticatedLayout>
             <Head title="Classes - Master Timetable" />
-            <FlashAlert message={usePage().props.flash?.success} />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
                 <div>
@@ -582,7 +583,7 @@ export default function Index({ classes, departments }) {
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <FormField
                             name="name"
                             label="Name"

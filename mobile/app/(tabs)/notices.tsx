@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  FlatList,
   Pressable,
   RefreshControl,
-  ScrollView,
   Text,
   View,
 } from 'react-native';
@@ -68,8 +68,8 @@ export default function NoticesTab() {
 
   const noticesQuery = useQuery({
     queryKey: ['notices'],
-    queryFn: async () => {
-      const res = await api.get<{ data: NoticeItem[] }>('/notices');
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ data: NoticeItem[] }>('/notices', { signal });
       return res.data.data || [];
     },
   });
@@ -123,8 +123,14 @@ export default function NoticesTab() {
 
   return (
     <View className="flex-1 bg-surface">
-      <ScrollView
-        contentContainerStyle={{ padding: 16, gap: 10 }}
+      <FlatList
+        data={noticesQuery.isLoading ? [] : items}
+        keyExtractor={(notice) => String(notice.id)}
+        contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: 32 }}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews
         refreshControl={
           <RefreshControl
             refreshing={noticesQuery.isRefetching}
@@ -133,37 +139,43 @@ export default function NoticesTab() {
             }}
           />
         }
-      >
-        <View className="flex-row items-center justify-between">
-          <Text className="text-lg font-bold text-ink">Circulars & Notices</Text>
-          {canPost ? (
-            <Button
-              label="Post"
-              size="sm"
-              icon={<Plus size={15} color="#ffffff" />}
-              onPress={() => {
-                setEditingNotice(null);
-                reset({ title: '', body: '', priority: 'normal' });
-                setPostError(null);
-                sheetRef.current?.present();
-              }}
-            />
-          ) : null}
-        </View>
-
-        {noticesQuery.error ? (
-          <View className="rounded-xl border border-red-200 bg-red-50 p-3">
-            <Text className="text-xs text-red-600">{extractApiError(noticesQuery.error)}</Text>
+        ListHeaderComponent={
+          <View className="gap-2.5 pb-1">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-lg font-bold text-ink">Circulars &amp; Notices</Text>
+              {canPost ? (
+                <Button
+                  label="Post"
+                  size="sm"
+                  icon={<Plus size={15} color="#ffffff" />}
+                  onPress={() => {
+                    setEditingNotice(null);
+                    reset({ title: '', body: '', priority: 'normal' });
+                    setPostError(null);
+                    sheetRef.current?.present();
+                  }}
+                />
+              ) : null}
+            </View>
+            {noticesQuery.error ? (
+              <View className="rounded-xl border border-red-200 bg-red-50 p-3">
+                <Text className="text-xs text-red-600">{extractApiError(noticesQuery.error)}</Text>
+              </View>
+            ) : null}
+            {noticesQuery.isLoading ? <SkeletonList count={4} /> : null}
           </View>
-        ) : null}
-
-        {noticesQuery.isLoading ? <SkeletonList count={4} /> : null}
-
-        {items.map((notice) => {
+        }
+        ListEmptyComponent={
+          !noticesQuery.isLoading ? (
+            <Card className="items-center py-6">
+              <CardDescription>No active notices.</CardDescription>
+            </Card>
+          ) : undefined
+        }
+        renderItem={({ item: notice }) => {
           const expanded = expandedId === notice.id;
           return (
             <Pressable
-              key={notice.id}
               onPress={() => {
                 const next = expanded ? null : notice.id;
                 setExpandedId(next);
@@ -228,14 +240,8 @@ export default function NoticesTab() {
               </Card>
             </Pressable>
           );
-        })}
-
-        {!noticesQuery.isLoading && items.length === 0 ? (
-          <Card className="items-center py-6">
-            <CardDescription>No active notices.</CardDescription>
-          </Card>
-        ) : null}
-      </ScrollView>
+        }}
+      />
 
       <BottomSheetModal
         ref={sheetRef}

@@ -11,6 +11,7 @@ export default function Index({
     rooms = [],
     stats = {},
     usingFallback = false,
+    partialFallback = false,
 }) {
     const periods = Array.from({ length: periodsPerDay }, (_, i) => i + 1);
 
@@ -45,14 +46,17 @@ export default function Index({
             <Row className="g-2 g-md-3 mb-3">
                 <Col xs={6} lg={3}><Card className="border-light-subtle"><Card.Body className="py-2 px-3"><div className="text-muted small">Active Rooms</div><div className="fs-4 fw-bold text-primary">{stats.total_rooms || 0}</div></Card.Body></Card></Col>
                 <Col xs={6} lg={3}><Card className="border-light-subtle"><Card.Body className="py-2 px-3"><div className="text-muted small">Avg Weekly Utilization</div><div className="fs-4 fw-bold text-success">{stats.avg_utilization || 0}%</div></Card.Body></Card></Col>
-                <Col xs={6} lg={3}><Card className="border-light-subtle"><Card.Body className="py-2 px-3"><div className="text-muted small">Peak Period (Day {ROMAN[selectedDay - 1]})</div><div className="fs-4 fw-bold text-warning-emphasis">P{stats.peak_period || 1}</div></Card.Body></Card></Col>
+                <Col xs={6} lg={3}><Card className="border-light-subtle"><Card.Body className="py-2 px-3"><div className="text-muted small">Peak Period (Day {ROMAN[selectedDay - 1]})</div><div className="fs-4 fw-bold text-warning-emphasis">{stats.peak_period ? `P${stats.peak_period}` : "-"}</div></Card.Body></Card></Col>
                 <Col xs={6} lg={3}><Card className="border-light-subtle"><Card.Body className="py-2 px-3"><div className="text-muted small">Underutilized (&lt;30%)</div><div className="fs-4 fw-bold text-info">{stats.underutilized || 0}</div></Card.Body></Card></Col>
             </Row>
 
             {usingFallback && (
                 <div className="alert alert-info py-2 px-3 small mb-3">
                     <i className="bi bi-info-circle me-1"></i>
-                    No explicit room numbers were found on timetable slots, so occupancy is grouped by class block/name. Assign <strong>Room No.</strong> on timetable slots for exact room-level tracking.
+                    {partialFallback
+                        ? "Some timetable slots are missing Room No., so those entries are grouped by class block/name."
+                        : "No explicit room numbers were found on timetable slots, so occupancy is grouped by class block/name."}{" "}
+                    Assign <strong>Room No.</strong> on timetable slots for exact room-level tracking.
                 </div>
             )}
 
@@ -88,18 +92,30 @@ export default function Index({
                                             </td>
                                             {periods.map((p) => {
                                                 const cell = rm.day_periods?.[p];
+                                                const entries = cell?.entries || (cell ? [cell] : []);
+                                                const isShared = entries.length > 1;
                                                 return (
                                                     <td
                                                         key={p}
                                                         className="small"
-                                                        style={{ background: cell ? "rgba(79,70,229,0.12)" : "rgba(34,197,94,0.08)" }}
+                                                        style={{
+                                                            background: !cell
+                                                                ? "rgba(34,197,94,0.08)"
+                                                                : isShared
+                                                                  ? "rgba(245,158,11,0.16)"
+                                                                  : "rgba(79,70,229,0.12)",
+                                                        }}
                                                     >
                                                         {cell ? (
-                                                            <div>
-                                                                <div className="fw-semibold text-primary-emphasis">{cell.class_name}</div>
-                                                                <div className="text-muted" style={{ fontSize: "0.7rem" }}>
-                                                                    {cell.subject_code} • {cell.faculty_name}
-                                                                </div>
+                                                            <div className="d-flex flex-column gap-1">
+                                                                {entries.map((entry, idx) => (
+                                                                    <div key={`${entry.class_name}-${entry.subject_code}-${idx}`}>
+                                                                        <div className="fw-semibold text-primary-emphasis">{entry.class_name}</div>
+                                                                        <div className="text-muted" style={{ fontSize: "0.7rem" }}>
+                                                                            {entry.subject_code} • {entry.faculty_name}
+                                                                        </div>
+                                                                    </div>
+                                                                ))}
                                                             </div>
                                                         ) : (
                                                             <div className="text-center text-success fw-semibold" style={{ fontSize: "0.75rem" }}>Free</div>

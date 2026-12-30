@@ -1,5 +1,5 @@
 import { Head, usePage, router, Link } from '@inertiajs/react'
-import { Card, Button, Badge, Row, Col } from 'react-bootstrap'
+import { Card, Button, Badge, Row, Col, Modal, Form } from 'react-bootstrap'
 import { useState, useMemo } from 'react'
 import DataTable from '../../Components/DataTable'
 import FlashAlert from '../../Components/FlashAlert'
@@ -7,15 +7,48 @@ import ActionGroup from '../../Components/ActionGroup'
 import { showConfirmCustom } from '../../Helpers/sweetAlert'
 import AuthenticatedLayout from '../../Layouts/Authenticated'
 
-const statusColors = { pending: 'warning', completed: 'info', approved: 'success', cancelled: 'danger' }
-const statusLabels = { pending: 'Pending Duty', completed: 'Awaiting Approval', approved: 'Approved', cancelled: 'Cancelled' }
+const statusColors = { pending: 'warning', completed: 'success', approved: 'success', cancelled: 'danger' }
+const statusLabels = { pending: 'Pending', completed: 'Completed', approved: 'Completed', cancelled: 'Cancelled' }
 
 const dayNames = ['I', 'II', 'III', 'IV', 'V', 'VI']
 
-export default function Index({ compensations }) {
+export default function Index({ compensations, employees = [], classes = [], subjects = [] }) {
     const { auth, flash } = usePage().props
     const user = auth?.user
+    const isAdmin = user?.role === 'admin'
     const [statusFilter, setStatusFilter] = useState('all')
+    const [editing, setEditing] = useState(null)
+    const [editForm, setEditForm] = useState({
+        original_employee_id: '',
+        substitute_employee_id: '',
+        class_id: '',
+        subject_id: '',
+        compensation_date: '',
+        compensation_period: '',
+        status: 'pending',
+    })
+
+    const openEdit = (c) => {
+        setEditing(c)
+        setEditForm({
+            original_employee_id: c.original_employee_id ? String(c.original_employee_id) : '',
+            substitute_employee_id: c.substitute_employee_id ? String(c.substitute_employee_id) : '',
+            class_id: c.class_id ? String(c.class_id) : '',
+            subject_id: c.subject_id ? String(c.subject_id) : '',
+            compensation_date: c.compensation_date_iso || '',
+            compensation_period: c.compensation_period ? String(c.compensation_period) : '',
+            status: c.status || 'pending',
+        })
+    }
+
+    const submitEdit = (e) => {
+        e.preventDefault()
+        if (!editing) return
+        router.put(`/compensations/${editing.id}`, editForm, {
+            preserveState: true,
+            onSuccess: () => setEditing(null),
+        })
+    }
 
     const confirm = (opts) => showConfirmCustom({
         title: opts.title,
@@ -24,13 +57,14 @@ export default function Index({ compensations }) {
         confirmColor: opts.color || '#198754'
     })
 
+    const isDoneStatus = (s) => s === 'completed' || s === 'approved'
+
     const stats = useMemo(() => {
         const list = compensations || []
         return {
             total: list.length,
             pending: list.filter((c) => (c.status || 'pending') === 'pending').length,
-            completed: list.filter((c) => c.status === 'completed').length,
-            approved: list.filter((c) => c.status === 'approved').length,
+            completed: list.filter((c) => isDoneStatus(c.status)).length,
             cancelled: list.filter((c) => c.status === 'cancelled').length,
         }
     }, [compensations])
@@ -38,6 +72,7 @@ export default function Index({ compensations }) {
     const filteredCompensations = useMemo(() => {
         const list = compensations || []
         if (statusFilter === 'all') return list
+        if (statusFilter === 'completed') return list.filter((c) => isDoneStatus(c.status))
         return list.filter((c) => (c.status || 'pending') === statusFilter)
     }, [compensations, statusFilter])
 
@@ -53,7 +88,7 @@ export default function Index({ compensations }) {
                         <div>
                             <h5 className="mb-1">Compensations</h5>
                             <div className="text-muted small">
-                                Track repayment duties raised from substitutions, mark completion, and grant final approval.
+                                Simple period payback tracker: see who owes a period back and mark it completed.
                             </div>
                         </div>
                         <Link href="/substitution" className="btn btn-outline-primary btn-sm d-flex align-items-center">
@@ -67,13 +102,11 @@ export default function Index({ compensations }) {
                             <i className="bi bi-diagram-3 me-1 text-primary"></i>
                             Process Flow:
                         </span>
-                        <Badge bg="secondary">1. Raised from Substitution</Badge>
+                        <Badge bg="secondary">1. Created from Substitution</Badge>
                         <i className="bi bi-arrow-right text-muted"></i>
-                        <Badge bg="warning" text="dark">2. Repaying Staff Completes Duty</Badge>
+                        <Badge bg="warning" text="dark">2. Pending Payback</Badge>
                         <i className="bi bi-arrow-right text-muted"></i>
-                        <Badge bg="info">3. Awaiting Management Approval</Badge>
-                        <i className="bi bi-arrow-right text-muted"></i>
-                        <Badge bg="success">4. Approved</Badge>
+                        <Badge bg="success">3. Completed</Badge>
                     </div>
 
                     <Row className="g-2 mb-3">
@@ -93,7 +126,7 @@ export default function Index({ compensations }) {
                                 onClick={() => setStatusFilter('pending')}
                                 className={`p-2 rounded border ${statusFilter === 'pending' ? 'border-warning bg-warning bg-opacity-10' : 'bg-white'}`}
                             >
-                                <div className="text-muted small">Pending Duty</div>
+                                <div className="text-muted small">Pending</div>
                                 <div className="fs-5 fw-bold text-warning">{stats.pending}</div>
                             </div>
                         </Col>
@@ -101,20 +134,20 @@ export default function Index({ compensations }) {
                             <div
                                 role="button"
                                 onClick={() => setStatusFilter('completed')}
-                                className={`p-2 rounded border ${statusFilter === 'completed' ? 'border-info bg-info bg-opacity-10' : 'bg-white'}`}
+                                className={`p-2 rounded border ${statusFilter === 'completed' ? 'border-success bg-success bg-opacity-10' : 'bg-white'}`}
                             >
-                                <div className="text-muted small">Awaiting Approval</div>
-                                <div className="fs-5 fw-bold text-info">{stats.completed}</div>
+                                <div className="text-muted small">Completed</div>
+                                <div className="fs-5 fw-bold text-success">{stats.completed}</div>
                             </div>
                         </Col>
                         <Col xs={6} md={3}>
                             <div
                                 role="button"
-                                onClick={() => setStatusFilter('approved')}
-                                className={`p-2 rounded border ${statusFilter === 'approved' ? 'border-success bg-success bg-opacity-10' : 'bg-white'}`}
+                                onClick={() => setStatusFilter('cancelled')}
+                                className={`p-2 rounded border ${statusFilter === 'cancelled' ? 'border-danger bg-danger bg-opacity-10' : 'bg-white'}`}
                             >
-                                <div className="text-muted small">Approved</div>
-                                <div className="fs-5 fw-bold text-success">{stats.approved}</div>
+                                <div className="text-muted small">Cancelled</div>
+                                <div className="fs-5 fw-bold text-danger">{stats.cancelled}</div>
                             </div>
                         </Col>
                     </Row>
@@ -122,9 +155,8 @@ export default function Index({ compensations }) {
                     <div className="d-flex flex-wrap gap-1 mb-3">
                         {[
                             { key: 'all', label: `All (${stats.total})` },
-                            { key: 'pending', label: `Pending Duty (${stats.pending})` },
-                            { key: 'completed', label: `Awaiting Approval (${stats.completed})` },
-                            { key: 'approved', label: `Approved (${stats.approved})` },
+                            { key: 'pending', label: `Pending (${stats.pending})` },
+                            { key: 'completed', label: `Completed (${stats.completed})` },
                             { key: 'cancelled', label: `Cancelled (${stats.cancelled})` },
                         ].map((tab) => (
                             <Button
@@ -165,27 +197,17 @@ export default function Index({ compensations }) {
                             const canManage = ['admin', 'principal', 'vice_principal', 'hod'].includes(user?.role)
                             const status = c.status || 'pending'
                             const actions = [
-                                status === 'pending' && isSubstitute && {
+                                status === 'pending' && (isParty || canManage) && {
                                     key: 'complete',
-                                    label: 'Complete',
+                                    label: 'Mark Completed',
                                     icon: 'bi-check-lg',
                                     variant: 'outline-success',
                                     onClick: async () => {
-                                        const r = await confirm({ title: 'Complete Compensation?', text: 'Confirm that the compensation duty has been completed?', confirmText: 'Complete', color: '#198754' })
+                                        const r = await confirm({ title: 'Complete Compensation?', text: 'Mark this compensation payback as completed?', confirmText: 'Complete', color: '#198754' })
                                         if (r.isConfirmed) router.post(`/compensations/${c.id}/complete`, {}, { preserveState: true })
                                     },
                                 },
-                                status === 'completed' && canManage && !isParty && {
-                                    key: 'approve',
-                                    label: 'Approve',
-                                    icon: 'bi-check-all',
-                                    variant: 'outline-primary',
-                                    onClick: async () => {
-                                        const r = await confirm({ title: 'Final Approve Compensation?', text: 'Give final approval for this compensation?', confirmText: 'Approve', color: '#0d6efd' })
-                                        if (r.isConfirmed) router.post(`/compensations/${c.id}/approve`, {}, { preserveState: true })
-                                    },
-                                },
-                                status === 'pending' && (canManage || isOriginator || isSubstitute) && {
+                                status === 'pending' && (canManage || isParty) && {
                                     key: 'cancel',
                                     label: 'Cancel',
                                     icon: 'bi-x-lg',
@@ -195,14 +217,27 @@ export default function Index({ compensations }) {
                                         if (r.isConfirmed) router.post(`/compensations/${c.id}/cancel`, {}, { preserveState: true })
                                     },
                                 },
+                                isAdmin && {
+                                    key: 'edit',
+                                    label: 'Edit',
+                                    icon: 'bi-pencil',
+                                    variant: 'outline-primary',
+                                    onClick: () => openEdit(c),
+                                },
+                                isAdmin && {
+                                    key: 'delete',
+                                    label: 'Delete',
+                                    icon: 'bi-trash',
+                                    variant: 'outline-danger',
+                                    onClick: async () => {
+                                        const r = await confirm({ title: 'Delete Compensation?', text: 'Permanently delete this compensation record?', confirmText: 'Delete', color: '#dc3545' })
+                                        if (r.isConfirmed) router.delete(`/compensations/${c.id}`, { preserveState: true })
+                                    },
+                                },
                             ].filter(Boolean)
 
                             if (actions.length === 0) {
-                                return (
-                                    <span className="text-muted small">
-                                        {status === 'completed' && isParty ? 'Awaiting other approver' : 'No actions'}
-                                    </span>
-                                )
+                                return <span className="text-muted small">No actions</span>
                             }
 
                             return <ActionGroup actions={actions} maxVisible={2} />
@@ -210,6 +245,119 @@ export default function Index({ compensations }) {
                     ]} searchable />
                 </Card.Body>
             </Card>
+
+            <Modal show={Boolean(editing)} onHide={() => setEditing(null)} size="lg">
+                <Modal.Header closeButton>
+                    <Modal.Title>Edit Compensation</Modal.Title>
+                </Modal.Header>
+                <Form onSubmit={submitEdit}>
+                    <Modal.Body>
+                        <Row className="g-3">
+                            <Col md={6}>
+                                <Form.Group>
+                                    <Form.Label>Owed To</Form.Label>
+                                    <Form.Select
+                                        value={editForm.original_employee_id}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, original_employee_id: e.target.value }))}
+                                        required
+                                    >
+                                        <option value="">Select staff</option>
+                                        {employees.map((emp) => (
+                                            <option key={emp.id} value={emp.id}>{emp.name}</option>
+                                        ))}
+                                    </Form.Select>
+                                </Form.Group>
+                            </Col>
+                            <Col md={6}>
+                                <Form.Group>
+                                    <Form.Label>Repaying Staff</Form.Label>
+                                    <Form.Select
+                                        value={editForm.substitute_employee_id}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, substitute_employee_id: e.target.value }))}
+                                        required
+                                    >
+                                        <option value="">Select staff</option>
+                                        {employees.map((emp) => (
+                                            <option key={emp.id} value={emp.id}>{emp.name}</option>
+                                        ))}
+                                    </Form.Select>
+                                </Form.Group>
+                            </Col>
+                            <Col md={6}>
+                                <Form.Group>
+                                    <Form.Label>Class</Form.Label>
+                                    <Form.Select
+                                        value={editForm.class_id}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, class_id: e.target.value }))}
+                                        required
+                                    >
+                                        <option value="">Select class</option>
+                                        {classes.map((cl) => (
+                                            <option key={cl.id} value={cl.id}>
+                                                {[cl.name, cl.department?.name, cl.year].filter(Boolean).join(' - ')}
+                                            </option>
+                                        ))}
+                                    </Form.Select>
+                                </Form.Group>
+                            </Col>
+                            <Col md={6}>
+                                <Form.Group>
+                                    <Form.Label>Subject</Form.Label>
+                                    <Form.Select
+                                        value={editForm.subject_id}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, subject_id: e.target.value }))}
+                                        required
+                                    >
+                                        <option value="">Select subject</option>
+                                        {subjects.map((sub) => (
+                                            <option key={sub.id} value={sub.id}>{sub.name}</option>
+                                        ))}
+                                    </Form.Select>
+                                </Form.Group>
+                            </Col>
+                            <Col md={4}>
+                                <Form.Group>
+                                    <Form.Label>Compensation Date</Form.Label>
+                                    <Form.Control
+                                        type="date"
+                                        value={editForm.compensation_date}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, compensation_date: e.target.value }))}
+                                    />
+                                </Form.Group>
+                            </Col>
+                            <Col md={4}>
+                                <Form.Group>
+                                    <Form.Label>Compensation Period</Form.Label>
+                                    <Form.Control
+                                        type="number"
+                                        min={1}
+                                        max={12}
+                                        value={editForm.compensation_period}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, compensation_period: e.target.value }))}
+                                    />
+                                </Form.Group>
+                            </Col>
+                            <Col md={4}>
+                                <Form.Group>
+                                    <Form.Label>Status</Form.Label>
+                                    <Form.Select
+                                        value={editForm.status}
+                                        onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))}
+                                    >
+                                        <option value="pending">Pending</option>
+                                        <option value="completed">Completed</option>
+                                        <option value="cancelled">Cancelled</option>
+                                    </Form.Select>
+                                </Form.Group>
+                            </Col>
+                        </Row>
+                    </Modal.Body>
+                    <Modal.Footer>
+                        <Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
+                        <Button type="submit" variant="primary">Save Changes</Button>
+                    </Modal.Footer>
+                </Form>
+            </Modal>
         </AuthenticatedLayout>
     )
 }

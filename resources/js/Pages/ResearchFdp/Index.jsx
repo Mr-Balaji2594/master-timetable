@@ -88,7 +88,7 @@ export default function Index({
     departments = [],
     canFilterDept = false,
 }) {
-    const { settings } = usePage().props;
+    const { settings, flash } = usePage().props;
     const [activeTab, setActiveTab] = useState(tab === "research" ? "research" : "fdp");
     const [showFdpModal, setShowFdpModal] = useState(false);
     const [editingFdp, setEditingFdp] = useState(null);
@@ -549,7 +549,8 @@ export default function Index({
     return (
         <AuthenticatedLayout>
             <Head title="FDP & Research Repository" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>

@@ -292,7 +292,7 @@ export default function Index({ departments, employees }) {
                 <Modal.Header closeButton><Modal.Title>{edit ? 'Edit' : 'Create'} Department</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <FormField name="name" label="Name" control={control} errors={errors} />
                         <FormField name="code" label="Code" control={control} errors={errors} />
                         <Select2Field name="hod_id" label="HOD" control={control} errors={errors}

@@ -83,6 +83,13 @@ const navigation = [
         roles: ["admin", "principal", "vice_principal", "hod"],
     },
     {
+        name: "Approval Inbox",
+        href: "/approvals",
+        icon: "inbox",
+        module: "approvals",
+        roles: ["admin", "principal", "vice_principal", "hod"],
+    },
+    {
         name: "Ask Your Campus",
         href: "/ask-campus",
         icon: "stars",
@@ -1026,6 +1033,12 @@ export default function AuthenticatedLayout({ children }) {
         () =>
             navigation.filter((item) => {
                 if (item.section) return true;
+                if (item.href === "/approvals") {
+                    return (
+                        ["admin", "principal", "vice_principal", "hod"].includes(user?.role) ||
+                        Boolean(user?.acts_as_hod)
+                    );
+                }
                 if (item.name === "Staff Subjects" && user?.role === "staff") {
                     return false;
                 }
@@ -1103,7 +1116,7 @@ export default function AuthenticatedLayout({ children }) {
                 }
                 return hasAccess(user, item.roles, item.module, rbacPermissions, effectivePermissions);
             }),
-        [user?.role, rbacPermissions, effectivePermissions, payrollEnabled, myPayslipsEnabled, settings],
+        [user?.role, user?.acts_as_hod, rbacPermissions, effectivePermissions, payrollEnabled, myPayslipsEnabled, settings],
     );
 
     const navGroups = useMemo(() => {
@@ -1470,7 +1483,7 @@ export default function AuthenticatedLayout({ children }) {
                                     {notifOpen && (
                                         <div
                                             className="notif-dropdown-panel position-absolute mt-2 bg-white border rounded-3 shadow-lg"
-                                            style={{ width: "min(340px, 88vw)", zIndex: 1080 }}
+                                            style={{ width: "min(340px, 88vw)", zIndex: 40 }}
                                         >
                                             <div className="d-flex align-items-center justify-content-between px-3 py-2 border-bottom bg-light rounded-top-3">
                                                 <span className="fw-semibold small text-dark">
@@ -1574,6 +1587,22 @@ export default function AuthenticatedLayout({ children }) {
                 </div>
 
                 <div id="page-content-wrapper">
+                    {auth?.impersonating && (
+                        <div className="mb-3 p-2 px-3 rounded-3 bg-warning-subtle border border-warning d-flex flex-wrap align-items-center justify-content-between gap-2 no-print">
+                            <div className="small text-dark fw-medium">
+                                <i className="bi bi-person-badge me-2"></i>
+                                Viewing as <strong>{user?.name}</strong> ({user?.role}).
+                            </div>
+                            <button
+                                type="button"
+                                className="btn btn-sm btn-warning fw-semibold"
+                                onClick={() => router.post("/impersonate/leave")}
+                            >
+                                <i className="bi bi-arrow-return-left me-1"></i>
+                                Return to Admin
+                            </button>
+                        </div>
+                    )}
                     {!alertsDismissed && loginAlerts?.length > 0 && (() => {
                         const priorityOrder = { danger: 0, warning: 1, info: 2, default: 3 };
                         const sortedAlerts = [...loginAlerts].sort(

@@ -13,7 +13,7 @@ class EnsureApiAccountStatus
         $user = $request->user();
 
         if (! $user) {
-            return $next($request);
+            return $this->applySecurityHeaders($next($request));
         }
 
         // Deactivated accounts have their current Sanctum token revoked immediately.
@@ -53,6 +53,19 @@ class EnsureApiAccountStatus
             ], 403);
         }
 
-        return $next($request);
+        return $this->applySecurityHeaders($next($request));
+    }
+
+    private function applySecurityHeaders(Response $response): Response
+    {
+        // Enforce strict API response security & non-caching headers.
+        $response->headers->set('X-Content-Type-Options', 'nosniff');
+        $response->headers->set('X-Frame-Options', 'DENY');
+        $response->headers->set('Referrer-Policy', 'no-referrer');
+        if (! $response->headers->has('ETag')) {
+            $response->headers->set('Cache-Control', 'no-store, private');
+        }
+
+        return $response;
     }
 }

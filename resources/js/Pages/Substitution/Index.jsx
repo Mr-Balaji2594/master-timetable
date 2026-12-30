@@ -64,6 +64,31 @@ export default function Index({
     const { auth, flash } = usePage().props;
     const user = auth?.user;
     const isStaff = !["admin", "principal", "vice_principal", "hod"].includes(user?.role);
+    const isAdmin = user?.role === "admin";
+    const [editingSub, setEditingSub] = useState(null);
+    const [editSubForm, setEditSubForm] = useState({
+        status: "pending",
+        compensation_hours: "0",
+    });
+
+    const openEditSub = (s) => {
+        setEditingSub(s);
+        setEditSubForm({
+            status: s.status || "pending",
+            compensation_hours:
+                s.compensation_hours != null ? String(s.compensation_hours) : "0",
+        });
+    };
+
+    const submitEditSub = (e) => {
+        e.preventDefault();
+        if (!editingSub) return;
+        router.put(`/substitution/${editingSub.id}`, editSubForm, {
+            preserveState: true,
+            preserveScroll: true,
+            onSuccess: () => setEditingSub(null),
+        });
+    };
     const canManage = [
         "admin",
         "principal",
@@ -425,7 +450,7 @@ export default function Index({
                         <div>
                             <h5 className="mb-1">Substitutions</h5>
                             <div className="text-muted small">
-                                Assign cover staff for absent faculty, mark duties completed, or raise compensation requests.
+                                Assign cover staff for absent faculty and mark duties completed. If compensation hours are set, a compensation is created automatically.
                             </div>
                         </div>
                         <div className="d-flex gap-2">
@@ -449,11 +474,11 @@ export default function Index({
                         </span>
                         <Badge bg="primary">1. Assign Substitute</Badge>
                         <i className="bi bi-arrow-right text-muted"></i>
-                        <Badge bg="warning" text="dark">
-                            2. Complete Duty or Raise Compensation
+                        <Badge bg="success">
+                            2. Complete Duty
                         </Badge>
                         <i className="bi bi-arrow-right text-muted"></i>
-                        <Badge bg="info">3. Track &amp; Approve in Compensations</Badge>
+                        <Badge bg="info">3. Track Payback in Compensations</Badge>
                     </div>
 
                     <Row className="g-2 mb-3">
@@ -580,6 +605,38 @@ export default function Index({
                                     const canAct =
                                         canManage || isSubstitute || isOriginal;
 
+                                    const adminActions = isAdmin
+                                        ? [
+                                              {
+                                                  key: "edit",
+                                                  label: "Edit",
+                                                  icon: "bi-pencil",
+                                                  variant: "outline-primary",
+                                                  onClick: () => openEditSub(s),
+                                              },
+                                              {
+                                                  key: "delete",
+                                                  label: "Delete",
+                                                  icon: "bi-trash",
+                                                  variant: "outline-danger",
+                                                  onClick: async () => {
+                                                      const r = await confirm({
+                                                          title: "Delete Substitution?",
+                                                          text: "This substitution duty will be permanently deleted.",
+                                                          confirmText: "Delete",
+                                                          color: "#dc3545",
+                                                      });
+                                                      if (r.isConfirmed) {
+                                                          router.delete(
+                                                              `/substitution/${s.id}`,
+                                                              { preserveState: true, preserveScroll: true },
+                                                          );
+                                                      }
+                                                  },
+                                              },
+                                          ]
+                                        : [];
+
                                     if (s.compensated) {
                                         return (
                                             <div className="d-flex align-items-center gap-1 flex-wrap">
@@ -597,12 +654,23 @@ export default function Index({
                                                     <i className="bi bi-box-arrow-up-right me-1"></i>
                                                     Track
                                                 </Link>
+                                                {adminActions.length > 0 && (
+                                                    <ActionGroup
+                                                        actions={adminActions}
+                                                        maxVisible={2}
+                                                    />
+                                                )}
                                             </div>
                                         );
                                     }
 
                                     if (status !== "pending") {
-                                        return (
+                                        return adminActions.length > 0 ? (
+                                            <ActionGroup
+                                                actions={adminActions}
+                                                maxVisible={2}
+                                            />
+                                        ) : (
                                             <span className="text-muted small">
                                                 No actions
                                             </span>
@@ -613,11 +681,11 @@ export default function Index({
                                         <ActionGroup
                                             actions={[
                                                 {
-                                                    key: "handover",
-                                                    label: "Handover Pack",
-                                                    icon: "bi-file-earmark-medical",
-                                                    variant: "outline-primary",
-                                                    onClick: () => router.visit(`/substitution/${s.id}/handover`),
+                                                    key: "compensate",
+                                                    label: "Compensation",
+                                                    icon: "bi-arrow-left-right",
+                                                    variant: "outline-info",
+                                                    onClick: () => openCompensation(s),
                                                 },
                                                 canAct && {
                                                     key: "complete",
@@ -627,7 +695,9 @@ export default function Index({
                                                     onClick: async () => {
                                                         const r = await confirm({
                                                             title: "Complete Substitution?",
-                                                            text: "Confirm that this substitution duty has been completed.",
+                                                            text: Number(s.compensation_hours) > 0
+                                                                ? "Mark this duty completed and automatically create a compensation owed back?"
+                                                                : "Confirm that this substitution duty has been completed.",
                                                             confirmText: "Complete",
                                                             color: "#198754",
                                                         });
@@ -639,13 +709,6 @@ export default function Index({
                                                             );
                                                         }
                                                     },
-                                                },
-                                                {
-                                                    key: "compensate",
-                                                    label: "Compensate",
-                                                    icon: "bi-arrow-left-right",
-                                                    variant: "outline-info",
-                                                    onClick: () => openCompensation(s),
                                                 },
                                                 (canManage || isOriginal) && {
                                                     key: "cancel",
@@ -668,6 +731,7 @@ export default function Index({
                                                         }
                                                     },
                                                 },
+                                                ...adminActions,
                                             ]}
                                             maxVisible={2}
                                         />
@@ -686,7 +750,7 @@ export default function Index({
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <div className="mb-3 p-2 bg-light rounded border d-flex flex-wrap gap-3 align-items-center">
                             <span className="small fw-semibold text-muted">Creating as:</span>
                             <Form.Check
@@ -929,14 +993,19 @@ export default function Index({
                         </Row>
                         <Row>
                             <Col md={6}>
-                                <Form.Group className="mb-3">
-                                    <Form.Label>Class</Form.Label>
-                                    <Form.Control
-                                        type="text"
-                                        value={compSub?.class?.name || ""}
-                                        disabled
-                                    />
-                                </Form.Group>
+                                <Select2Field
+                                    name="class_id"
+                                    label="Class"
+                                    control={compForm.control}
+                                    errors={compForm.formState.errors}
+                                    options={(classes || []).map((c) => ({
+                                        value: String(c.id),
+                                        label: [c.name, c.department?.name, c.year]
+                                            .filter(Boolean)
+                                            .join(" - "),
+                                    }))}
+                                    isClearable={false}
+                                />
                             </Col>
                             <Col md={6}>
                                 <Select2Field
@@ -1001,10 +1070,6 @@ export default function Index({
                         />
                         <input
                             type="hidden"
-                            {...compForm.register("class_id")}
-                        />
-                        <input
-                            type="hidden"
                             {...compForm.register("substitution_id")}
                         />
                     </Modal.Body>
@@ -1017,6 +1082,52 @@ export default function Index({
                         </Button>
                         <Button type="submit" variant="primary">
                             Create Compensation
+                        </Button>
+                    </Modal.Footer>
+                </Form>
+            </Modal>
+
+            <Modal show={!!editingSub} onHide={() => setEditingSub(null)} centered>
+                <Form onSubmit={submitEditSub}>
+                    <Modal.Header closeButton>
+                        <Modal.Title>Edit Substitution</Modal.Title>
+                    </Modal.Header>
+                    <Modal.Body>
+                        <Form.Group className="mb-3">
+                            <Form.Label>Status</Form.Label>
+                            <Form.Select
+                                value={editSubForm.status}
+                                onChange={(e) =>
+                                    setEditSubForm((f) => ({ ...f, status: e.target.value }))
+                                }
+                            >
+                                <option value="pending">Pending</option>
+                                <option value="completed">Completed</option>
+                                <option value="cancelled">Cancelled</option>
+                            </Form.Select>
+                        </Form.Group>
+                        <Form.Group className="mb-2">
+                            <Form.Label>Compensation Hours</Form.Label>
+                            <Form.Control
+                                type="number"
+                                min="0"
+                                step="0.5"
+                                value={editSubForm.compensation_hours}
+                                onChange={(e) =>
+                                    setEditSubForm((f) => ({
+                                        ...f,
+                                        compensation_hours: e.target.value,
+                                    }))
+                                }
+                            />
+                        </Form.Group>
+                    </Modal.Body>
+                    <Modal.Footer>
+                        <Button variant="secondary" onClick={() => setEditingSub(null)}>
+                            Cancel
+                        </Button>
+                        <Button type="submit" variant="primary">
+                            Save Changes
                         </Button>
                     </Modal.Footer>
                 </Form>

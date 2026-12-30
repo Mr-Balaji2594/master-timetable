@@ -41,7 +41,7 @@ class AcademicCalendarController extends Controller
 
         if ($academicYear && $session) {
             try {
-                $cacheKey = 'academic_calendar_v1:' . md5($academicYear . '|' . $session);
+                $cacheKey = 'academic_calendar_v1:' . hash('sha256', $academicYear . '|' . $session);
                 $calendar = Cache::remember($cacheKey, 1800, function () use ($academicYear, $session) {
                     return AcademicCalendar::query()
                         ->toBase()

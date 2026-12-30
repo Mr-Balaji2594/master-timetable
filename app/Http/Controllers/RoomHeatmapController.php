@@ -20,65 +20,88 @@ class RoomHeatmapController extends Controller
             ->forActiveSemester($semester)
             ->get();
 
-        $hasExplicitRooms = $slots->contains(fn ($s) => trim((string) $s->room_no) !== '');
+        $hasAnyExplicitRoom = $slots->contains(fn ($s) => trim((string) $s->room_no) !== '');
+        $usedFallbackCount = 0;
 
-        $resolveRoom = static function (TimetableSlot $s) use ($hasExplicitRooms): string {
+        $resolveRoom = static function (TimetableSlot $s): array {
             $roomNo = trim((string) $s->room_no);
             if ($roomNo !== '') {
-                return $roomNo;
-            }
-            if ($hasExplicitRooms) {
-                return '';
+                return [$roomNo, false];
             }
             $block = trim((string) ($s->schoolClass?->block ?? ''));
             $floor = trim((string) ($s->schoolClass?->floor ?? ''));
             if ($block !== '' || $floor !== '') {
-                return trim($block . ($floor !== '' ? " - {$floor}" : ''));
+                return [trim($block . ($floor !== '' ? " - {$floor}" : '')), true];
             }
 
-            return trim((string) ($s->schoolClass?->name ?? ''));
+            return [trim((string) ($s->schoolClass?->name ?? '')), true];
         };
 
-        $rooms = $slots
-            ->map($resolveRoom)
-            ->filter(fn ($r) => $r !== '')
-            ->unique()
-            ->sort()
-            ->values()
-            ->all();
+        $resolved = [];
+        $roomSet = [];
+        foreach ($slots as $s) {
+            [$r, $isFallback] = $resolveRoom($s);
+            if ($r === '') {
+                continue;
+            }
+            if ($isFallback) {
+                $usedFallbackCount++;
+            }
+            $roomSet[$r] = true;
+            $resolved[] = ['slot' => $s, 'room' => $r];
+        }
+
+        $rooms = array_keys($roomSet);
+        natcasesort($rooms);
+        $rooms = array_values($rooms);
+
         $totalPossible = 6 * $periodsPerDay;
 
         $grid = [];
-        $roomStats = [];
+        $roomOccupied = []; // unique "day-period" keys per room so combined/clashing slots never inflate %
         $periodLoad = array_fill(1, $periodsPerDay, 0);
 
         foreach ($rooms as $r) {
-            $roomStats[$r] = ['used' => 0, 'total' => $totalPossible, 'pct' => 0];
+            $roomOccupied[$r] = [];
             $grid[$r] = [];
         }
 
-        foreach ($slots as $s) {
-            $r = $resolveRoom($s);
+        foreach ($resolved as ['slot' => $s, 'room' => $r]) {
             $d = (int) $s->day_of_week;
             $p = (int) $s->period_no;
-            if ($r === '' || ! isset($roomStats[$r])) {
+            if ($d < 1 || $d > 6 || $p < 1 || $p > $periodsPerDay) {
                 continue;
             }
-            $roomStats[$r]['used']++;
-            if ($d === $selectedDay && $p >= 1 && $p <= $periodsPerDay) {
-                $periodLoad[$p] = ($periodLoad[$p] ?? 0) + 1;
-                $grid[$r][$p] = [
+
+            $cellKey = "{$d}-{$p}";
+            $roomOccupied[$r][$cellKey] = true;
+
+            if ($d === $selectedDay) {
+                $entry = [
                     'class_name' => trim(($s->schoolClass?->name ?? '') . ' ' . ($s->schoolClass?->year ?? '')),
                     'subject_code' => $s->subject?->code ?? '',
                     'faculty_name' => $s->employee?->name ?? '',
                 ];
+                if (! isset($grid[$r][$p])) {
+                    $periodLoad[$p] = ($periodLoad[$p] ?? 0) + 1;
+                    $grid[$r][$p] = [
+                        'class_name' => $entry['class_name'],
+                        'subject_code' => $entry['subject_code'],
+                        'faculty_name' => $entry['faculty_name'],
+                        'count' => 1,
+                        'entries' => [$entry],
+                    ];
+                } else {
+                    $grid[$r][$p]['count']++;
+                    $grid[$r][$p]['entries'][] = $entry;
+                }
             }
         }
 
         $roomRows = [];
         foreach ($rooms as $r) {
-            $used = $roomStats[$r]['used'];
-            $pct = $totalPossible > 0 ? round(($used / $totalPossible) * 100, 1) : 0;
+            $used = count($roomOccupied[$r]);
+            $pct = $totalPossible > 0 ? min(100, round(($used / $totalPossible) * 100, 1)) : 0;
             $roomRows[] = [
                 'room_no' => $r,
                 'used_slots' => $used,
@@ -91,7 +114,8 @@ class RoomHeatmapController extends Controller
         $avgUtil = count($roomRows) > 0
             ? round(array_sum(array_column($roomRows, 'utilization_pct')) / count($roomRows), 1)
             : 0;
-        $peakPeriod = ! empty($periodLoad) ? array_search(max($periodLoad), $periodLoad, true) : 1;
+        $maxLoad = ! empty($periodLoad) ? max($periodLoad) : 0;
+        $peakPeriod = $maxLoad > 0 ? (int) array_search($maxLoad, $periodLoad, true) : null;
 
         return Inertia::render('RoomHeatmap/Index', [
             'semester' => $semester,
@@ -99,11 +123,12 @@ class RoomHeatmapController extends Controller
             'selectedDay' => $selectedDay,
             'rooms' => $roomRows,
             'periodLoad' => $periodLoad,
-            'usingFallback' => ! $hasExplicitRooms && count($roomRows) > 0,
+            'usingFallback' => $usedFallbackCount > 0,
+            'partialFallback' => $hasAnyExplicitRoom && $usedFallbackCount > 0,
             'stats' => [
                 'total_rooms' => count($roomRows),
                 'avg_utilization' => $avgUtil,
-                'peak_period' => (int) $peakPeriod,
+                'peak_period' => $peakPeriod,
                 'underutilized' => count(array_filter($roomRows, fn ($r) => $r['utilization_pct'] < 30)),
             ],
         ]);

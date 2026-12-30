@@ -78,7 +78,7 @@ function calcDays(start, end) {
     return String(diff)
 }
 
-export default function Index({ leaves, employees, leaveBalance, monthlyPermissionCounts = {} }) {
+export default function Index({ leaves, employees, leaveBalance, monthlyPermissionCounts = {}, impactContext = {} }) {
     const { auth, flash, settings } = usePage().props
     const user = auth?.user
     const [show, setShow] = useState(false)
@@ -103,7 +103,7 @@ export default function Index({ leaves, employees, leaveBalance, monthlyPermissi
         d.setDate(d.getDate() - (windowDays - 1))
         return formatLocalDate(d)
     })()
-    const isHod = user?.role === 'hod'
+    const isHod = Boolean(user?.acts_as_hod || user?.role === 'hod')
     const isPrincipalAdmin = ['principal', 'admin'].includes(user?.role)
     const isApprover = isHod || isPrincipalAdmin
 
@@ -517,7 +517,7 @@ export default function Index({ leaves, employees, leaveBalance, monthlyPermissi
                                             variant: 'outline-danger',
                                             onClick: () => handleDelete(row.original),
                                         },
-                                        user?.role === 'hod' && status === 'pending_hod' && {
+                                        isHod && status === 'pending_hod' && Number(row.original.employee_id) !== Number(user?.id) && {
                                             key: 'forward',
                                             label: 'Forward',
                                             icon: 'bi-check',
@@ -557,9 +557,24 @@ export default function Index({ leaves, employees, leaveBalance, monthlyPermissi
                 <Modal.Header closeButton><Modal.Title>{edit ? 'Edit Leave Request' : 'Apply Leave'}</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         {leaveBalance && (
                             <div className="mb-3 p-2 bg-light rounded border">
+                                <div className="d-flex flex-wrap gap-2 mb-2 pb-2 border-bottom small">
+                                    {[
+                                        { label: 'CL', title: 'Casual Leave', rem: Math.max(0, Number(leaveBalance.casual_leave_limit ?? 0) - Number(leaveBalance.casual_leave_availed ?? 0)), limit: Number(leaveBalance.casual_leave_limit ?? 0) },
+                                        { label: 'ML', title: 'Medical Leave', rem: Math.max(0, Number(leaveBalance.medical_leave_limit ?? 0) - Number(leaveBalance.medical_leave_availed ?? 0)), limit: Number(leaveBalance.medical_leave_limit ?? 0) },
+                                        { label: 'OD', title: 'On Duty', rem: Math.max(0, Number(leaveBalance.onduty_leave_limit ?? 0) - Number(leaveBalance.onduty_leave_availed ?? 0)), limit: Number(leaveBalance.onduty_leave_limit ?? 0) },
+                                        { label: 'EL', title: 'Earned Leave', rem: Math.max(0, Number(leaveBalance.earned_leave_limit ?? 0) - Number(leaveBalance.earned_leave_availed ?? 0)), limit: Number(leaveBalance.earned_leave_limit ?? 0) },
+                                    ].map((b) => (
+                                        <span key={b.label} title={b.title} className={`badge ${b.rem > 0 ? 'bg-white text-dark border' : 'bg-danger-subtle text-danger border border-danger-subtle'}`}>
+                                            {b.label}: <strong>{b.rem}</strong>/{b.limit}
+                                        </span>
+                                    ))}
+                                    <span title="Loss of Pay days used" className="badge bg-white text-muted border">
+                                        LP used: <strong>{Number(leaveBalance.loss_of_pay_availed ?? 0)}</strong>
+                                    </span>
+                                </div>
                                 {isPermission ? (
                                     selectedMonth ? (
                                         <>
@@ -744,6 +759,24 @@ errors={errors} min={minLeaveDate} /></Col>
                                         <i className="bi bi-paperclip me-1"></i>
                                         {detail.attachment_name || 'View Attachment'}
                                     </a>
+                                </div>
+                            )}
+                            {isApprover && impactContext[detail.id] && (
+                                <div className="mt-3 p-2 rounded border bg-warning-subtle small d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                    <div>
+                                        <i className="bi bi-exclamation-triangle me-1 text-warning-emphasis"></i>
+                                        <strong>{impactContext[detail.id].overlapping_dept_leaves}</strong> overlapping dept leave(s)
+                                        <span className="mx-1">·</span>
+                                        <strong>{impactContext[detail.id].classes_on_start_date}</strong> scheduled class(es) on {String(detail.leave_date || '').slice(0, 10)}
+                                    </div>
+                                    {impactContext[detail.id].classes_on_start_date > 0 && (
+                                        <a
+                                            href={`/substitution?original_employee_id=${encodeURIComponent(detail.employee_id)}&leave_date=${encodeURIComponent(String(detail.leave_date || '').slice(0, 10))}&from_leave=1`}
+                                            className="btn btn-sm btn-outline-dark py-0 px-2"
+                                        >
+                                            <i className="bi bi-arrow-left-right me-1"></i>Assign Substitute
+                                        </a>
+                                    )}
                                 </div>
                             )}
                         </>

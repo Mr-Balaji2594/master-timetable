@@ -57,6 +57,8 @@ import { SheetInput } from '@/components/ui/sheet-input';
 import { SkeletonList } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { useBackHandlerSheet } from '@/hooks/useBackHandlerSheet';
+import { AdminCrudSheet } from '@/components/AdminCrudSheet';
+import { ADMIN_CRUD_CONFIG, CrudModuleKey, isCrudModule } from '@/lib/adminCrudConfig';
 
 type SubView =
   | 'menu'
@@ -70,6 +72,7 @@ type SubView =
   | 'subjects'
   | 'exams'
   | 'lesson_plans'
+  | 'live_pulse'
   | 'meetings'
   | 'bookings'
   | 'helpdesk'
@@ -152,6 +155,81 @@ export default function MoreTab() {
   const createSheetRef = useRef<BottomSheetModal>(null);
   const snapPoints = useMemo(() => ['60%', '82%'], []);
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
+  const [crudOpen, setCrudOpen] = useState(false);
+  const [crudModule, setCrudModule] = useState<CrudModuleKey | null>(null);
+  const [crudEditId, setCrudEditId] = useState<number | null>(null);
+  const [crudInitial, setCrudInitial] = useState<Record<string, string>>({});
+  const [crudError, setCrudError] = useState<string | null>(null);
+
+  const crudSaveMutation = useMutation({
+    mutationFn: async (values: Record<string, string>) => {
+      if (!crudModule) return;
+      const cfg = ADMIN_CRUD_CONFIG[crudModule];
+      const payload: Record<string, unknown> = {};
+      for (const f of cfg.fields) {
+        const rawVal = (values[f.key] ?? '').trim();
+        if (rawVal === '') continue;
+        payload[f.key] = f.keyboardType === 'numeric' ? Number(rawVal) : rawVal;
+      }
+      if (crudEditId) {
+        await api.put(`${cfg.endpoint}/${crudEditId}`, payload);
+      } else {
+        await api.post(cfg.endpoint, payload);
+      }
+    },
+    onSuccess: () => {
+      const mod = crudModule;
+      const wasEdit = Boolean(crudEditId);
+      setCrudOpen(false);
+      setCrudError(null);
+      if (mod) {
+        qc.invalidateQueries({ queryKey: ['module', mod] });
+        showToast(
+          `${ADMIN_CRUD_CONFIG[mod].singular} ${wasEdit ? 'updated' : 'created'}!`,
+          'success'
+        );
+      }
+    },
+    onError: (err) => {
+      const msg = extractApiError(err);
+      setCrudError(msg);
+      showToast(msg, 'error');
+    },
+  });
+
+  const crudDeleteMutation = useMutation({
+    mutationFn: async ({ mod, id }: { mod: CrudModuleKey; id: number }) => {
+      await api.delete(`${ADMIN_CRUD_CONFIG[mod].endpoint}/${id}`);
+    },
+    onSuccess: (_, vars) => {
+      qc.invalidateQueries({ queryKey: ['module', vars.mod] });
+      showToast(`${ADMIN_CRUD_CONFIG[vars.mod].singular} deleted.`, 'success');
+    },
+    onError: (err) => showToast(extractApiError(err), 'error'),
+  });
+
+  const openCrudCreate = (mod: CrudModuleKey) => {
+    setCrudModule(mod);
+    setCrudEditId(null);
+    setCrudInitial({});
+    setCrudError(null);
+    setCrudOpen(true);
+  };
+
+  const openCrudEdit = (mod: CrudModuleKey, item: Record<string, any>) => {
+    const cfg = ADMIN_CRUD_CONFIG[mod];
+    const init: Record<string, string> = {};
+    for (const f of cfg.fields) {
+      const v = item[f.key];
+      init[f.key] = v === null || v === undefined ? '' : String(v);
+    }
+    setCrudModule(mod);
+    setCrudEditId(item.id);
+    setCrudInitial(init);
+    setCrudError(null);
+    setCrudOpen(true);
+  };
+
   useBackHandlerSheet(view !== 'menu', () => {
     setView('menu');
     setSearch('');
@@ -318,6 +396,13 @@ export default function MoreTab() {
                   createSheetRef.current?.present();
                 }}
               />
+            ) : isCrudModule(view) && (user?.is_management || user?.acts_as_hod) ? (
+              <Button
+                label="New"
+                size="sm"
+                icon={<Plus size={14} color="#ffffff" />}
+                onPress={() => openCrudCreate(view)}
+              />
             ) : view === 'notifications' ? (
               <Button
                 label="Read All"
@@ -482,19 +567,77 @@ export default function MoreTab() {
             </Card>
           ))}
 
-        {view === 'calendar' &&
-          list.map((day) => (
-            <Card key={day.calendar_date} className="gap-1">
-              <View className="flex-row items-center justify-between">
-                <CardTitle>{day.calendar_date}</CardTitle>
-                <Badge
-                  label={day.is_working_day ? day.day_order || 'Working' : 'Holiday'}
-                  variant={day.is_working_day ? 'success' : 'secondary'}
-                />
-              </View>
-              {day.remarks ? <CardDescription>{day.remarks}</CardDescription> : null}
-            </Card>
-          ))}
+        {view === 'calendar' && (() => {
+          const d = new Date();
+          const todayIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          const formatDmy = (iso: string) => {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+            return m ? `${m[3]}-${m[2]}-${m[1]}` : iso;
+          };
+          const todayEntry = list.find((day) => day.calendar_date === todayIso);
+          const sortedList = [...list].sort((a, b) => {
+            if (a.calendar_date === todayIso) return -1;
+            if (b.calendar_date === todayIso) return 1;
+            const aUpcoming = a.calendar_date >= todayIso ? 0 : 1;
+            const bUpcoming = b.calendar_date >= todayIso ? 0 : 1;
+            if (aUpcoming !== bUpcoming) return aUpcoming - bUpcoming;
+            return String(a.calendar_date).localeCompare(String(b.calendar_date));
+          });
+
+          return (
+            <View className="gap-2.5">
+              <Card
+                style={{ borderLeftWidth: 4, borderLeftColor: '#2563eb' }}
+                className="gap-1.5"
+              >
+                <View className="flex-row items-center justify-between">
+                  <CardTitle>Today • {formatDmy(todayIso)}</CardTitle>
+                  <Badge
+                    label={
+                      todayEntry
+                        ? todayEntry.is_working_day
+                          ? todayEntry.day_order || 'Working'
+                          : 'Holiday'
+                        : d.getDay() === 0
+                        ? 'Sunday'
+                        : 'Today'
+                    }
+                    variant={
+                      todayEntry
+                        ? todayEntry.is_working_day
+                          ? 'success'
+                          : 'secondary'
+                        : 'default'
+                    }
+                  />
+                </View>
+                <CardDescription>
+                  {todayEntry?.remarks ||
+                    (todayEntry
+                      ? todayEntry.is_working_day
+                        ? 'Scheduled working day.'
+                        : 'No regular classes scheduled.'
+                      : 'Current date auto-selected.')}
+                </CardDescription>
+              </Card>
+
+              {sortedList
+                .filter((day) => day.calendar_date !== todayIso)
+                .map((day) => (
+                  <Card key={day.calendar_date} className="gap-1">
+                    <View className="flex-row items-center justify-between">
+                      <CardTitle>{formatDmy(day.calendar_date)}</CardTitle>
+                      <Badge
+                        label={day.is_working_day ? day.day_order || 'Working' : 'Holiday'}
+                        variant={day.is_working_day ? 'success' : 'secondary'}
+                      />
+                    </View>
+                    {day.remarks ? <CardDescription>{day.remarks}</CardDescription> : null}
+                  </Card>
+                ))}
+            </View>
+          );
+        })()}
 
         {view === 'directory' &&
           list.map((emp) => (
@@ -512,41 +655,65 @@ export default function MoreTab() {
 
         {view === 'departments' &&
           list.map((d) => (
-            <Card key={d.id} className="gap-1">
+            <Card key={d.id} className="gap-1.5">
               <CardTitle>
                 {d.name} ({d.code})
               </CardTitle>
               <CardDescription>
                 HOD: {d.hod_name || 'Unassigned'} • Staff: {d.staff_count}
               </CardDescription>
+              {user?.is_admin || user?.role === 'principal' ? (
+                <View className="flex-row gap-2 pt-1">
+                  <Button label="Edit" variant="outline" size="sm" className="flex-1" onPress={() => openCrudEdit('departments', d)} />
+                  {user?.is_admin ? (
+                    <Button label="Delete" variant="destructive" size="sm" className="flex-1" loading={crudDeleteMutation.isPending} onPress={() => crudDeleteMutation.mutate({ mod: 'departments', id: d.id })} />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           ))}
 
         {view === 'classes' &&
           list.map((c) => (
-            <Card key={c.id} className="gap-1">
+            <Card key={c.id} className="gap-1.5">
               <CardTitle>{c.name}</CardTitle>
               <CardDescription>
-                {c.department_name || 'College'} • Year {c.year} • Sem {c.semester} • Sec {c.section}
+                {c.department_name || 'College'} • Year {c.year || '—'} {c.block ? `• ${c.block}` : ''}
               </CardDescription>
+              {user?.is_management || user?.acts_as_hod ? (
+                <View className="flex-row gap-2 pt-1">
+                  <Button label="Edit" variant="outline" size="sm" className="flex-1" onPress={() => openCrudEdit('classes', c)} />
+                  {user?.is_admin || user?.role === 'principal' ? (
+                    <Button label="Delete" variant="destructive" size="sm" className="flex-1" loading={crudDeleteMutation.isPending} onPress={() => crudDeleteMutation.mutate({ mod: 'classes', id: c.id })} />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           ))}
 
         {view === 'subjects' &&
           list.map((s) => (
-            <Card key={s.id} className="gap-1">
+            <Card key={s.id} className="gap-1.5">
               <CardTitle>
                 {s.name} ({s.code})
               </CardTitle>
               <CardDescription>
-                {s.department_name || 'College'} • Sem {s.semester} • {s.credits} credits
+                {s.department_name || 'College'} • Sem {s.sem || s.semester || '—'} • {s.credits ?? 0} credits
               </CardDescription>
+              {user?.is_management || user?.acts_as_hod ? (
+                <View className="flex-row gap-2 pt-1">
+                  <Button label="Edit" variant="outline" size="sm" className="flex-1" onPress={() => openCrudEdit('subjects', s)} />
+                  {user?.is_admin || user?.role === 'principal' ? (
+                    <Button label="Delete" variant="destructive" size="sm" className="flex-1" loading={crudDeleteMutation.isPending} onPress={() => crudDeleteMutation.mutate({ mod: 'subjects', id: s.id })} />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           ))}
 
         {view === 'exams' &&
           list.map((e) => (
-            <Card key={e.id} className="gap-1">
+            <Card key={e.id} className="gap-1.5">
               <View className="flex-row justify-between items-center">
                 <CardTitle>{e.exam_name}</CardTitle>
                 <Badge label={`${e.invigilators_count} invig.`} variant="default" />
@@ -555,6 +722,14 @@ export default function MoreTab() {
                 {e.exam_date} ({e.session}) • {e.subject_name || e.subject_code || 'Subject'}
                 {'\n'}{e.class_name || 'Class'} {e.room_no ? `• Room ${e.room_no}` : ''}
               </CardDescription>
+              {user?.is_management || user?.acts_as_hod ? (
+                <View className="flex-row gap-2 pt-1">
+                  <Button label="Edit" variant="outline" size="sm" className="flex-1" onPress={() => openCrudEdit('exams', e)} />
+                  {user?.is_admin || user?.role === 'principal' ? (
+                    <Button label="Delete" variant="destructive" size="sm" className="flex-1" loading={crudDeleteMutation.isPending} onPress={() => crudDeleteMutation.mutate({ mod: 'exams', id: e.id })} />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           ))}
 
@@ -583,7 +758,7 @@ export default function MoreTab() {
 
         {view === 'meetings' &&
           list.map((m) => (
-            <Card key={m.id} className="gap-1">
+            <Card key={m.id} className="gap-1.5">
               <View className="flex-row justify-between items-center">
                 <Text className="text-sm font-bold text-ink flex-1">{m.title}</Text>
                 <Badge label={m.status || 'scheduled'} variant="default" />
@@ -592,6 +767,14 @@ export default function MoreTab() {
                 {m.meeting_date} {m.start_time || ''} • {m.venue || 'Campus'}
                 {'\n'}Chair: {m.chairperson_name || 'N/A'} • Actions: {m.action_items_count}
               </CardDescription>
+              {user?.is_management || user?.acts_as_hod ? (
+                <View className="flex-row gap-2 pt-1">
+                  <Button label="Edit" variant="outline" size="sm" className="flex-1" onPress={() => openCrudEdit('meetings', m)} />
+                  {user?.is_admin || user?.role === 'principal' ? (
+                    <Button label="Delete" variant="destructive" size="sm" className="flex-1" loading={crudDeleteMutation.isPending} onPress={() => crudDeleteMutation.mutate({ mod: 'meetings', id: m.id })} />
+                  ) : null}
+                </View>
+              ) : null}
             </Card>
           ))}
 
@@ -1031,6 +1214,20 @@ export default function MoreTab() {
           )}
         </BottomSheetScrollView>
       </BottomSheetModal>
+
+      {crudModule ? (
+        <AdminCrudSheet
+          visible={crudOpen}
+          title={`${crudEditId ? 'Edit' : 'New'} ${ADMIN_CRUD_CONFIG[crudModule].singular}`}
+          submitLabel={crudEditId ? 'Save Changes' : `Create ${ADMIN_CRUD_CONFIG[crudModule].singular}`}
+          fields={ADMIN_CRUD_CONFIG[crudModule].fields}
+          initialValues={crudInitial}
+          loading={crudSaveMutation.isPending}
+          error={crudError}
+          onClose={() => setCrudOpen(false)}
+          onSubmit={(vals) => crudSaveMutation.mutate(vals)}
+        />
+      ) : null}
     </View>
     );
   }
@@ -1042,9 +1239,9 @@ export default function MoreTab() {
 
   const dailyModules: { key: SubView; label: string; desc: string; icon: React.ReactNode; show: boolean }[] = [
     { key: 'notifications', label: 'Notifications', desc: 'Inbox & alerts', icon: <Activity size={20} color="#2563eb" />, show: true },
-    { key: 'quick_search', label: 'Quick Search', desc: 'All records', icon: <Search size={20} color="#142b4a" />, show: true },
-    { key: 'free_rooms', label: 'Free Rooms', desc: 'Live availability', icon: <Building2 size={20} color="#14b8a6" />, show: moduleEnabled('module_timetable_enabled') && can('timetable') },
-    { key: 'workload', label: 'Workload', desc: 'Weekly periods', icon: <Activity size={20} color="#2563eb" />, show: moduleEnabled('module_timetable_enabled') && can('timetable') },
+    { key: 'live_pulse', label: 'Live Pulse', desc: 'Live campus board', icon: <Activity size={20} color="#16a34a" />, show: Boolean(user?.is_admin) && moduleEnabled('module_live_pulse_enabled') },
+    { key: 'free_rooms', label: 'Free Rooms', desc: 'Live availability', icon: <Building2 size={20} color="#14b8a6" />, show: moduleEnabled('module_room_heatmap_enabled') && can('room_heatmap') },
+    { key: 'workload', label: 'Workload', desc: 'Weekly periods', icon: <Activity size={20} color="#2563eb" />, show: moduleEnabled('module_workload_enabled') && can('workload') },
     { key: 'my_exam_duties', label: 'My Exam Duties', desc: 'Invigilations', icon: <FileText size={20} color="#dc2626" />, show: moduleEnabled('module_exams_enabled') && can('exams') },
     { key: 'substitutions', label: 'Substitutions', desc: 'Respond to duties', icon: <Clock size={20} color="#4f46e5" />, show: moduleEnabled('module_substitution_enabled') && can('substitution') },
     { key: 'compensations', label: 'Compensation', desc: 'Comp duties', icon: <Clock size={20} color="#14b8a6" />, show: moduleEnabled('module_leave_enabled') && can('compensations') },
@@ -1055,7 +1252,7 @@ export default function MoreTab() {
   ];
 
   const managementModules: { key: SubView; label: string; desc: string; icon: React.ReactNode; show: boolean }[] = [
-    { key: 'employees', label: 'Staff Admin', desc: 'Status & access', icon: <UserCog size={20} color="#4f46e5" />, show: moduleEnabled('module_employees_enabled') && canManageStaff },
+    { key: 'employees', label: 'Staff Admin', desc: 'Status & access', icon: <UserCog size={20} color="#4f46e5" />, show: moduleEnabled('module_employees_enabled') && canManageStaff && can('employees') },
     { key: 'departments', label: 'Departments', desc: 'Units & HODs', icon: <Building2 size={20} color="#0284c7" />, show: moduleEnabled('module_departments_enabled') && can('departments') },
     { key: 'classes', label: 'Classes', desc: 'Batches & sections', icon: <GraduationCap size={20} color="#7c3aed" />, show: moduleEnabled('module_classes_enabled') && can('classes') },
     { key: 'subjects', label: 'Subjects', desc: 'Course catalog', icon: <BookOpen size={20} color="#0d9488" />, show: moduleEnabled('module_subjects_enabled') && can('subjects') },
@@ -1064,22 +1261,22 @@ export default function MoreTab() {
     { key: 'meetings', label: 'Meetings', desc: 'Agenda & actions', icon: <Users size={20} color="#4f46e5" />, show: moduleEnabled('module_meetings_enabled') && can('meetings') },
     { key: 'bookings', label: 'Bookings', desc: 'Campus resources', icon: <CalendarCheck size={20} color="#d97706" />, show: moduleEnabled('module_resource_booking_enabled') && can('resource_booking') },
     { key: 'helpdesk', label: 'Helpdesk', desc: 'Support tickets', icon: <HelpCircle size={20} color="#059669" />, show: moduleEnabled('module_helpdesk_enabled') && can('helpdesk') },
-    { key: 'delegations', label: 'Delegations', desc: 'Acting HODs', icon: <UserCog size={20} color="#ea580c" />, show: moduleEnabled('module_delegations_enabled') && isExecutive },
-    { key: 'payroll', label: 'Payroll', desc: 'Monthly runs', icon: <Wallet size={20} color="#16a34a" />, show: moduleEnabled('module_payroll_enabled') && Boolean(user?.is_admin || user?.role === 'principal') },
+    { key: 'delegations', label: 'Delegations', desc: 'Acting HODs', icon: <UserCog size={20} color="#ea580c" />, show: moduleEnabled('module_delegations_enabled') && isExecutive && can('delegations') },
+    { key: 'payroll', label: 'Payroll', desc: 'Monthly runs', icon: <Wallet size={20} color="#16a34a" />, show: moduleEnabled('payroll_enabled') && Boolean(user?.is_admin || user?.role === 'principal') && can('payroll') },
   ];
 
   const governanceModules: { key: SubView; label: string; desc: string; icon: React.ReactNode; show: boolean }[] = [
-    { key: 'system_health', label: 'System Health', desc: 'DB & devices', icon: <Activity size={20} color="#16a34a" />, show: Boolean(user?.is_admin) },
-    { key: 'audit_logs', label: 'Audit Logs', desc: 'Security trail', icon: <ShieldAlert size={20} color="#dc2626" />, show: Boolean(user?.is_admin) },
-    { key: 'login_attempts', label: 'Login Attempts', desc: 'Sign-in history', icon: <KeyRound size={20} color="#d97706" />, show: Boolean(user?.is_admin) },
+    { key: 'system_health', label: 'System Health', desc: 'DB & devices', icon: <Activity size={20} color="#16a34a" />, show: Boolean(user?.is_admin) && moduleEnabled('module_system_health_enabled') && can('system_health') },
+    { key: 'audit_logs', label: 'Audit Logs', desc: 'Security trail', icon: <ShieldAlert size={20} color="#dc2626" />, show: Boolean(user?.is_admin) && moduleEnabled('module_audit_log_enabled') && can('audit_log') },
+    { key: 'login_attempts', label: 'Login Attempts', desc: 'Sign-in history', icon: <KeyRound size={20} color="#d97706" />, show: Boolean(user?.is_admin) && moduleEnabled('module_login_attempts_enabled') && can('login_attempts') },
   ];
 
   const insightsModules: { key: SubView; label: string; desc: string; icon: React.ReactNode; show: boolean }[] = [
-    { key: 'syllabus_progress', label: 'Syllabus', desc: 'Completion bars', icon: <BookOpen size={20} color="#4f46e5" />, show: true },
-    { key: 'research_fdp', label: 'Research & FDP', desc: 'Publications', icon: <GraduationCap size={20} color="#7c3aed" />, show: true },
-    { key: 'feedback', label: 'Feedback', desc: 'Campaigns', icon: <FileText size={20} color="#0284c7" />, show: true },
-    { key: 'obe', label: 'OBE Mapping', desc: 'CO / PO list', icon: <Activity size={20} color="#0d9488" />, show: true },
-    { key: 'appraisal', label: 'Appraisal', desc: 'KPI snapshot', icon: <UserCog size={20} color="#16a34a" />, show: true },
+    { key: 'syllabus_progress', label: 'Syllabus', desc: 'Completion bars', icon: <BookOpen size={20} color="#4f46e5" />, show: moduleEnabled('module_syllabus_progress_enabled') && can('syllabus_progress') },
+    { key: 'research_fdp', label: 'Research & FDP', desc: 'Publications', icon: <GraduationCap size={20} color="#7c3aed" />, show: moduleEnabled('module_research_fdp_enabled') && can('research_fdp') },
+    { key: 'feedback', label: 'Feedback', desc: 'Campaigns', icon: <FileText size={20} color="#0284c7" />, show: moduleEnabled('module_feedback_enabled') && can('student_feedback') },
+    { key: 'obe', label: 'OBE Mapping', desc: 'CO / PO list', icon: <Activity size={20} color="#0d9488" />, show: moduleEnabled('module_obe_enabled') && can('obe_mapping') },
+    { key: 'appraisal', label: 'Appraisal', desc: 'KPI snapshot', icon: <UserCog size={20} color="#16a34a" />, show: moduleEnabled('module_appraisal_enabled') && can('appraisal') },
   ];
 
   const renderGrid = (title: string, items: typeof dailyModules) => {
@@ -1095,6 +1292,10 @@ export default function MoreTab() {
               onPress={() => {
                 if (m.key === 'lesson_plans') {
                   router.push('/lesson-plans');
+                } else if (m.key === 'live_pulse') {
+                  router.push('/live-pulse');
+                } else if (m.key === 'bookings') {
+                  router.push('/bookings');
                 } else {
                   setView(m.key);
                 }

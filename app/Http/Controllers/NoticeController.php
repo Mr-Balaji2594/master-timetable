@@ -14,11 +14,18 @@ use Inertia\Inertia;
 
 class NoticeController extends Controller
 {
-    private function canPublish(): bool
+    private function isGlobalPublisher(): bool
     {
         $user = Auth::user();
 
         return $user && ($user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal() || $user->isOfficeAdmin());
+    }
+
+    private function canPublish(): bool
+    {
+        $user = Auth::user();
+
+        return $user && ($this->isGlobalPublisher() || $user->actsAsHOD());
     }
 
     private function canManageNotice(Notice $notice): bool
@@ -33,7 +40,7 @@ class NoticeController extends Controller
 
     private function isVisibleToUser(Notice $notice, $user): bool
     {
-        if ($this->canPublish()) {
+        if ($this->isGlobalPublisher() || (int) $notice->created_by === (int) $user->id) {
             return true;
         }
 
@@ -58,8 +65,9 @@ class NoticeController extends Controller
     public function index()
     {
         $user = Auth::user();
+        $isGlobal = $this->isGlobalPublisher();
         $canPub = $this->canPublish();
-        $showExpired = $canPub && request('show_expired') === '1';
+        $showExpired = $isGlobal && request('show_expired') === '1';
 
         $query = Notice::query()
             ->with(['creator:id,name,role', 'department:id,name'])
@@ -67,16 +75,21 @@ class NoticeController extends Controller
             ->orderByDesc('is_pinned')
             ->orderByDesc('created_at');
 
-        if (! $canPub) {
+        if (! $isGlobal) {
             $today = now()->toDateString();
             $deptIds = $user->actsAsHOD() ? $user->managedDepartmentIds() : array_filter([(int) $user->department_id]);
             $query->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>=', $today))
-                ->where(fn ($q) => $q->whereNull('target_role')->orWhere('target_role', $user->role))
-                ->where(function ($q) use ($deptIds) {
-                    $q->whereNull('target_department_id');
-                    if ($deptIds !== []) {
-                        $q->orWhereIn('target_department_id', $deptIds);
-                    }
+                ->where(function ($q) use ($user, $deptIds) {
+                    $q->where('created_by', (int) $user->id)
+                        ->orWhere(function ($q2) use ($user, $deptIds) {
+                            $q2->where(fn ($r) => $r->whereNull('target_role')->orWhere('target_role', $user->role))
+                                ->where(function ($d) use ($deptIds) {
+                                    $d->whereNull('target_department_id');
+                                    if ($deptIds !== []) {
+                                        $d->orWhereIn('target_department_id', $deptIds);
+                                    }
+                                });
+                        });
                 });
         } elseif (! $showExpired) {
             $today = now()->toDateString();
@@ -113,7 +126,11 @@ class NoticeController extends Controller
         ])->values();
 
         $unreadCount = $rows->where('is_read', false)->count();
-        $departments = collect(ReferenceCache::departments())->map(fn ($d) => ['id' => $d['id'], 'name' => $d['name']])->values();
+        $managedDeptIds = $user->actsAsHOD() && ! $isGlobal ? $user->managedDepartmentIds() : null;
+        $departments = collect(ReferenceCache::departments())
+            ->when($managedDeptIds !== null, fn ($c) => $c->filter(fn ($d) => in_array((int) $d['id'], $managedDeptIds, true)))
+            ->map(fn ($d) => ['id' => $d['id'], 'name' => $d['name']])
+            ->values();
         $roles = collect(Employee::configuredRoles())
             ->filter(fn ($r) => ($r['enabled'] ?? true) && ($r['key'] ?? '') !== 'super_admin')
             ->map(fn ($r) => ['key' => $r['key'], 'label' => $r['label']])
@@ -132,9 +149,10 @@ class NoticeController extends Controller
     public function store()
     {
         if (! $this->canPublish()) {
-            abort(403, 'Only Admin, Principal, Vice Principal, or Office Admin can publish notices.');
+            abort(403, 'Only Admin, Principal, Vice Principal, Office Admin, or HOD can publish notices.');
         }
 
+        $user = Auth::user();
         $validRoles = array_keys(Employee::allRoleLevels());
         $data = request()->validate([
             'title' => ['required', 'string', 'max:200'],
@@ -149,6 +167,17 @@ class NoticeController extends Controller
             'attachment' => AttachmentService::validationRule(),
         ]);
 
+        $targetDeptId = ! empty($data['target_department_id']) ? (int) $data['target_department_id'] : null;
+        if (! $this->isGlobalPublisher()) {
+            $managed = $user->managedDepartmentIds();
+            if ($targetDeptId === null) {
+                $targetDeptId = $managed[0] ?? null;
+            }
+            if ($targetDeptId === null || ! in_array($targetDeptId, $managed, true)) {
+                abort(403, 'HODs can only publish notices for their own department.');
+            }
+        }
+
         $attachment = ['path' => null, 'name' => null];
         if (setting('field_notice_attachment_enabled', true) && request()->hasFile('attachment')) {
             $attachment = AttachmentService::store(request()->file('attachment'), 'notice-attachments');
@@ -160,7 +189,7 @@ class NoticeController extends Controller
             'category' => $data['category'],
             'priority' => $data['priority'],
             'target_role' => ! empty($data['target_role']) ? $data['target_role'] : null,
-            'target_department_id' => ! empty($data['target_department_id']) ? (int) $data['target_department_id'] : null,
+            'target_department_id' => $targetDeptId,
             'is_pinned' => ! empty($data['is_pinned']),
             'expires_at' => ! empty($data['expires_at']) ? $data['expires_at'] : null,
             'attachment_path' => $attachment['path'],
@@ -217,13 +246,24 @@ class NoticeController extends Controller
             'attachment' => AttachmentService::validationRule(),
         ]);
 
+        $targetDeptId = ! empty($data['target_department_id']) ? (int) $data['target_department_id'] : null;
+        if (! $this->isGlobalPublisher()) {
+            $managed = Auth::user()->managedDepartmentIds();
+            if ($targetDeptId === null) {
+                $targetDeptId = $managed[0] ?? null;
+            }
+            if ($targetDeptId === null || ! in_array($targetDeptId, $managed, true)) {
+                abort(403, 'HODs can only publish notices for their own department.');
+            }
+        }
+
         $update = [
             'title' => trim($data['title']),
             'body' => trim($data['body']),
             'category' => $data['category'],
             'priority' => $data['priority'],
             'target_role' => ! empty($data['target_role']) ? $data['target_role'] : null,
-            'target_department_id' => ! empty($data['target_department_id']) ? (int) $data['target_department_id'] : null,
+            'target_department_id' => $targetDeptId,
             'is_pinned' => ! empty($data['is_pinned']),
             'expires_at' => ! empty($data['expires_at']) ? $data['expires_at'] : null,
         ];

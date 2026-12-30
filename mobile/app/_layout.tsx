@@ -155,6 +155,8 @@ function AuthGate() {
           <Stack.Screen name="change-password" />
           <Stack.Screen name="qr-scanner" options={{ presentation: 'fullScreenModal' }} />
           <Stack.Screen name="lesson-plans" />
+          <Stack.Screen name="live-pulse" />
+          <Stack.Screen name="bookings" />
         </Stack>
       )}
       {splashMounted ? (
@@ -211,12 +213,10 @@ export default function RootLayout() {
     <ErrorBoundary>
       <GestureHandlerRootView style={{ flex: 1 }}>
         <View
-          key={themeMode}
           style={[
             { flex: 1, backgroundColor: isDark ? '#0b1220' : '#f5f7fb' },
             isDark ? darkThemeVars : lightThemeVars,
           ]}
-          className={isDark ? 'dark' : ''}
         >
           <QueryClientProvider client={queryClient}>
             <BottomSheetModalProvider>

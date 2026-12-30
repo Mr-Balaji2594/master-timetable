@@ -124,11 +124,60 @@ class LeaveController extends Controller
             ->groupBy(fn($r) => $r->leave_date?->format('Y-m'))
             ->map->count();
 
+        $impactContext = [];
+        if ($user->actsAsHOD() || $user->isPrincipal() || $user->isAdmin()) {
+            $activeLeaves = $leaves->filter(fn ($r) => ($r['status'] ?? 'pending_hod') !== 'rejected' && ! empty($r['leave_date']))->values();
+            $empIds = $activeLeaves->pluck('employee_id')->unique()->all();
+
+            $slotCounts = $empIds !== []
+                ? \App\Models\TimetableSlot::query()
+                    ->whereIn('employee_id', $empIds)
+                    ->forActiveSemester()
+                    ->toBase()
+                    ->selectRaw('employee_id, day_of_week, COUNT(*) as cnt')
+                    ->groupBy('employee_id', 'day_of_week')
+                    ->get()
+                    ->groupBy('employee_id')
+                    ->map(fn ($rows) => $rows->mapWithKeys(fn ($r) => [(int) $r->day_of_week => (int) $r->cnt])->all())
+                    ->all()
+                : [];
+
+            $dayMap = \App\Models\AcademicCalendar::workingDayMap();
+
+            foreach ($activeLeaves as $row) {
+                $from = $row['leave_date'];
+                $to = $row['due_date'] ?: $from;
+                $deptId = $row['employee']['department_id'] ?? null;
+
+                $overlapping = $deptId === null ? 0 : $activeLeaves->filter(function ($other) use ($row, $from, $to, $deptId) {
+                    if ($other['id'] === $row['id']) {
+                        return false;
+                    }
+                    if (($other['employee']['department_id'] ?? null) !== $deptId) {
+                        return false;
+                    }
+                    $oFrom = $other['leave_date'];
+                    $oTo = $other['due_date'] ?: $oFrom;
+
+                    return $oFrom <= $to && $oTo >= $from;
+                })->count();
+
+                $dow = $dayMap[$from] ?? null;
+                $classesCount = $dow ? ($slotCounts[$row['employee_id']][$dow] ?? 0) : 0;
+
+                $impactContext[$row['id']] = [
+                    'overlapping_dept_leaves' => $overlapping,
+                    'classes_on_start_date' => $classesCount,
+                ];
+            }
+        }
+
         return Inertia::render('Leave/Index', [
             'leaves' => $leaves,
             'employees' => $employees,
             'leaveBalance' => $leaveBalance,
             'monthlyPermissionCounts' => $monthlyPermissionCounts,
+            'impactContext' => $impactContext,
         ]);
     }
 
@@ -639,12 +688,18 @@ class LeaveController extends Controller
             return redirect()->back()->with('error', 'Leave cannot be rejected at this stage');
         }
 
-        $leave->update(['status' => 'rejected']);
-        audit_log('leave_reject', "Rejected leave #{$leave->id} for employee #{$leave->employee_id}");
+        $reason = trim((string) request()->input('rejection_reason', ''));
+        $reason = $reason !== '' ? mb_substr($reason, 0, 500) : null;
+        $updates = ['status' => 'rejected'];
+        if ($reason !== null && \Illuminate\Support\Facades\Schema::hasColumn('leave_requests', 'rejection_reason')) {
+            $updates['rejection_reason'] = $reason;
+        }
+        $leave->update($updates);
+        audit_log('leave_reject', "Rejected leave #{$leave->id} for employee #{$leave->employee_id}" . ($reason ? " (reason: {$reason})" : ''));
         \App\Services\NotificationService::notify(
             (int) $leave->employee_id,
             'Leave Rejected',
-            "Your leave request for {$leave->leave_date} was rejected.",
+            "Your leave request for {$leave->leave_date} was rejected." . ($reason ? " Reason: {$reason}" : ''),
             'danger',
             '/leave'
         );

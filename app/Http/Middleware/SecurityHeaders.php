@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Vite;
 use Symfony\Component\HttpFoundation\Response;
 
 class SecurityHeaders
@@ -11,6 +12,11 @@ class SecurityHeaders
     public function handle(Request $request, Closure $next): Response
     {
         $this->dropCrossOriginReferer($request);
+
+        $nonce = null;
+        if (app()->environment('production')) {
+            $nonce = Vite::useCspNonce();
+        }
 
         $response = $next($request);
 
@@ -29,10 +35,13 @@ class SecurityHeaders
         if (app()->environment('production')) {
             $response->headers->set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
             if (! $response->headers->has('Content-Security-Policy')) {
+                $scriptSrc = $nonce
+                    ? "'self' 'nonce-{$nonce}' 'wasm-unsafe-eval'"
+                    : "'self' 'wasm-unsafe-eval'";
                 $response->headers->set(
                     'Content-Security-Policy',
                     "default-src 'self'; "
-                    . "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+                    . "script-src {$scriptSrc}; "
                     . "style-src 'self' 'unsafe-inline'; "
                     . "img-src 'self' data: blob:; "
                     . "font-src 'self' data:; "

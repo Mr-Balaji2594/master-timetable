@@ -121,6 +121,7 @@ const schema = z
         period: z.string().min(1, "Period is required"),
         period_to: z.string().optional(),
         date: z.string().min(1, "Date is required"),
+        end_date: z.string().optional(),
         purpose: z.string().min(1, "Purpose is required"),
         description: z.string().optional(),
     })
@@ -149,6 +150,8 @@ export default function ResourceBookingIndex() {
     const resources = props.resources || [];
     const myRequests = props.myRequests || [];
     const academicDays = props.academicDays || {};
+    const allowTodayBooking = Boolean(settings?.resource_booking_allow_today);
+    const minBookingDate = localDateStr(allowTodayBooking ? 0 : 1);
 
     const periodSlots = useMemo(() => buildPeriodSlots(settings), [settings]);
     const periodOptions = useMemo(
@@ -184,6 +187,7 @@ export default function ResourceBookingIndex() {
     const [showModal, setShowModal] = useState(false);
     const [editingRequest, setEditingRequest] = useState(null);
     const [combinedPeriod, setCombinedPeriod] = useState(false);
+    const [multiDate, setMultiDate] = useState(false);
     const [conflictAlert, setConflictAlert] = useState("");
     const [requestSearch, setRequestSearch] = useState("");
     const [requestStatus, setRequestStatus] = useState("");
@@ -207,6 +211,7 @@ export default function ResourceBookingIndex() {
             period: "",
             period_to: "",
             date: "",
+            end_date: "",
             purpose: "",
             description: "",
         },
@@ -214,6 +219,7 @@ export default function ResourceBookingIndex() {
 
     const watchResourceType = watch("resource_type");
     const watchDate = watch("date");
+    const watchEndDate = watch("end_date");
     const watchDay = watch("day");
     const watchPeriod = watch("period");
     const watchPeriodTo = watch("period_to");
@@ -294,9 +300,8 @@ export default function ResourceBookingIndex() {
     };
 
     const openModal = (presetType = "") => {
-        const tomorrow = localDateStr(1);
         const nextWorking =
-            workingDates.find((d) => d >= tomorrow) || tomorrow;
+            workingDates.find((d) => d >= minBookingDate) || minBookingDate;
         const autoDay = academicDays?.[nextWorking] ? String(academicDays[nextWorking]) : "";
         setEditingRequest(null);
         setConflictAlert("");
@@ -311,6 +316,7 @@ export default function ResourceBookingIndex() {
             description: "",
         });
         setCombinedPeriod(false);
+        setMultiDate(false);
         setShowModal(true);
     };
 
@@ -331,6 +337,7 @@ export default function ResourceBookingIndex() {
             description: req.description || "",
         });
         setCombinedPeriod(isCombined);
+        setMultiDate(false);
         setShowModal(true);
     };
 
@@ -347,6 +354,7 @@ export default function ResourceBookingIndex() {
         const endTime = periodToTime(endPeriod).end;
         const payload = {
             ...data,
+            end_date: !editingRequest && multiDate && data.end_date ? data.end_date : null,
             start_time: startTime,
             end_time: endTime,
             resource_unit_ids: data.resource_unit_ids.map(Number),
@@ -373,13 +381,14 @@ export default function ResourceBookingIndex() {
             router.put(
                 `/resource-booking/${editingRequest.uuid || editingRequest.id}`,
                 payload,
-                { onSuccess, onError, preserveState: true },
+                { onSuccess, onError, preserveState: true, preserveScroll: true },
             );
         } else {
             router.post("/resource-booking", payload, {
                 onSuccess,
                 onError,
                 preserveState: true,
+                preserveScroll: true,
             });
         }
     };
@@ -414,7 +423,7 @@ export default function ResourceBookingIndex() {
             confirmColor: "#dc3545",
         });
         if (result.isConfirmed) {
-            router.post(`/resource-booking/${reqKey}/cancel`);
+            router.post(`/resource-booking/${reqKey}/cancel`, {}, { preserveScroll: true });
         }
     };
 
@@ -427,7 +436,7 @@ export default function ResourceBookingIndex() {
             confirmColor: "#dc3545",
         });
         if (result.isConfirmed) {
-            router.delete(`/resource-booking/${reqKey}`);
+            router.delete(`/resource-booking/${reqKey}`, { preserveScroll: true });
         }
     };
 
@@ -875,7 +884,7 @@ export default function ResourceBookingIndex() {
                                 {conflictAlert}
                             </Alert>
                         )}
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
                             <Col md={6}>
                                 <Form.Group className="mb-3">
@@ -975,15 +984,30 @@ export default function ResourceBookingIndex() {
                             </Col>
                         </Row>
 
+                        {!editingRequest && (
+                            <Form.Group className="mb-2">
+                                <Form.Check
+                                    type="switch"
+                                    id="multi-date-toggle"
+                                    label="Book multiple dates (date range)"
+                                    checked={multiDate}
+                                    onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setMultiDate(checked);
+                                        if (!checked) setValue("end_date", "", { shouldValidate: false });
+                                    }}
+                                />
+                            </Form.Group>
+                        )}
                         <Row>
-                            <Col md={4}>
+                            <Col md={multiDate && !editingRequest ? 6 : 4}>
                                 <Form.Group className="mb-3">
-                                    <Form.Label>Date *</Form.Label>
+                                    <Form.Label>{multiDate && !editingRequest ? "From Date *" : "Date *"}</Form.Label>
                                     <Form.Control
                                         type="date"
                                         {...register("date")}
                                         isInvalid={!!errors.date || (!!watchDate && !isSelectedDateWorkingDay)}
-                                        min={localDateStr(1)}
+                                        min={minBookingDate}
                                         max={hasAcademicCalendar ? workingDates[workingDates.length - 1] : undefined}
                                     />
                                     <Form.Control.Feedback type="invalid">
@@ -997,7 +1021,42 @@ export default function ResourceBookingIndex() {
                                     )}
                                 </Form.Group>
                             </Col>
-                            <Col md={4}>
+                            {multiDate && !editingRequest && (
+                                <Col md={6}>
+                                    <Form.Group className="mb-3">
+                                        <Form.Label>To Date *</Form.Label>
+                                        <Form.Control
+                                            type="date"
+                                            {...register("end_date")}
+                                            isInvalid={!!errors.end_date}
+                                            min={watchDate || minBookingDate}
+                                            max={hasAcademicCalendar ? workingDates[workingDates.length - 1] : undefined}
+                                        />
+                                        <Form.Control.Feedback type="invalid">
+                                            {errors.end_date?.message}
+                                        </Form.Control.Feedback>
+                                        {watchDate && watchEndDate && watchEndDate >= watchDate && (
+                                            <Form.Text className="text-muted">
+                                                {(() => {
+                                                    let count = 0;
+                                                    if (hasAcademicCalendar) {
+                                                        count = workingDates.filter((d) => d >= watchDate && d <= watchEndDate).length;
+                                                    } else {
+                                                        const cur = new Date(`${watchDate}T00:00:00`);
+                                                        const end = new Date(`${watchEndDate}T00:00:00`);
+                                                        while (cur <= end) {
+                                                            if (cur.getDay() !== 0) count++;
+                                                            cur.setDate(cur.getDate() + 1);
+                                                        }
+                                                    }
+                                                    return `${count} working day(s) in range (max 31 days)`;
+                                                })()}
+                                            </Form.Text>
+                                        )}
+                                    </Form.Group>
+                                </Col>
+                            )}
+                            <Col md={multiDate && !editingRequest ? 6 : 4}>
                                 <Form.Group className="mb-3">
                                     <Form.Label>Day Order *</Form.Label>
                                     <input type="hidden" {...register("day")} />
@@ -1017,7 +1076,7 @@ export default function ResourceBookingIndex() {
                                     </Form.Text>
                                 </Form.Group>
                             </Col>
-                            <Col md={4}>
+                            <Col md={multiDate && !editingRequest ? 6 : 4}>
                                 <Form.Group className="mb-3">
                                     <Form.Label>Period *</Form.Label>
                                     <Form.Select
@@ -1254,6 +1313,9 @@ export default function ResourceBookingIndex() {
                                                 <div className="small fw-semibold">
                                                     <i className="bi bi-calendar3 me-1 text-muted"></i>
                                                     {formatDate(req.date)}
+                                                    {req.end_date && req.end_date !== req.date && (
+                                                        <> → {formatDate(req.end_date)}</>
+                                                    )}
                                                 </div>
                                                 <div className="small text-muted">
                                                     <i className="bi bi-clock me-1"></i>
@@ -1308,10 +1370,11 @@ export default function ResourceBookingIndex() {
                                                             onClick: () =>
                                                                 handleCancel(req.uuid || req.id),
                                                         },
-                                                        isAdminOnly &&
-                                                            ["pending_approval", "cancelled", "expired"].includes(
-                                                                req.status,
-                                                            ) && {
+                                                        (req.status === "pending_approval" ||
+                                                            (isAdminOnly &&
+                                                                ["cancelled", "expired"].includes(
+                                                                    req.status,
+                                                                ))) && {
                                                             key: "delete",
                                                             label: "Delete Request",
                                                             icon: "bi-trash",

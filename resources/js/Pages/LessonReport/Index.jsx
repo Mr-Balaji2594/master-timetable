@@ -53,6 +53,7 @@ export default function Index({
     subjects,
     leaves = [],
     substitutions = [],
+    compensations = [],
     lopByEmployee = {},
     academicSemesterCollegeDays = null,
     timetableSlots = [],
@@ -274,17 +275,33 @@ export default function Index({
         ).size;
         const semesterHoursWorked = filtered.filter(isActiveSemester).length;
 
-        const scopedSubs = substitutions.filter((s) =>
-            matchesEmployee(s.substitute_employee_id),
-        );
-        const subsHandled = scopedSubs.length;
+        const inOptionalDateRange = (dateStr) => {
+            if (!filters.from_date && !filters.to_date) return true;
+            return inDateRange(dateStr ? String(dateStr).slice(0, 10) : "");
+        };
 
-        const subsCompensated = scopedSubs.filter(
+        const subsHandled = substitutions.filter(
             (s) =>
-                s.compensated === true ||
-                s.compensated === 1 ||
-                Number(s.compensation_hours) > 0,
+                matchesEmployee(s.substitute_employee_id) &&
+                inOptionalDateRange(s.leave_date),
         ).length;
+
+        const compFromTable = compensations.filter(
+            (c) =>
+                matchesEmployee(c.substitute_employee_id) &&
+                inOptionalDateRange(c.leave_date || c.compensation_date),
+        ).length;
+
+        const compFromSubs = substitutions.filter(
+            (s) =>
+                matchesEmployee(s.original_employee_id) &&
+                inOptionalDateRange(s.leave_date) &&
+                (s.compensated === true ||
+                    s.compensated === 1 ||
+                    Number(s.compensation_hours) > 0),
+        ).length;
+
+        const subsCompensated = compFromTable > 0 ? compFromTable : compFromSubs;
 
         const scopedLeaves = leaves.filter(
             (l) =>

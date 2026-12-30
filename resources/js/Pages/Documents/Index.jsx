@@ -1,4 +1,4 @@
-import { Head, Link, router, useForm } from "@inertiajs/react";
+import { Head, Link, router, useForm, usePage } from "@inertiajs/react";
 import { useState } from "react";
 import { Badge, Button, Card, Form, Modal, Table } from "react-bootstrap";
 import FlashAlert from "../../Components/FlashAlert";
@@ -7,6 +7,7 @@ import { showConfirmCustom } from "../../Helpers/sweetAlert";
 import AuthenticatedLayout from "../../Layouts/Authenticated";
 
 export default function Index({ documents = [], employees = [], docTypes = {}, canIssue = false, canDelete = false }) {
+    const { flash } = usePage().props;
     const [showNew, setShowNew] = useState(false);
     const form = useForm({
         doc_type: "on_duty_order",
@@ -34,7 +35,8 @@ export default function Index({ documents = [], employees = [], docTypes = {}, c
     return (
         <AuthenticatedLayout>
             <Head title="Digital Certificate & Order Studio" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>

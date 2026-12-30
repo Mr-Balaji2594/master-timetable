@@ -202,7 +202,7 @@ export default function Index({
         return { periodTimingsMap: map, breaksAfterPeriod: breaks };
     }, [settings?.period_timings, periodsCount]);
     const isStaff = !["admin", "principal", "vice_principal", "office_admin", "hod"].includes(user?.role);
-    const isHod = user?.role === "hod";
+    const isHod = Boolean(user?.acts_as_hod || user?.role === "hod");
     const isPrincipalAdmin = ["principal", "admin"].includes(
         user?.role,
     );
@@ -1275,6 +1275,13 @@ export default function Index({
                     >
                         <i className="bi bi-qr-code me-1"></i>QR Boards
                     </a>
+                    <a
+                        href={`/timetable/export-ics${filters.employee_id ? `?employee_id=${encodeURIComponent(filters.employee_id)}` : ""}`}
+                        className="btn btn-outline-success btn-sm"
+                        title="Export weekly timetable to Google / Outlook / Apple Calendar (.ics)"
+                    >
+                        <i className="bi bi-calendar-plus me-1"></i>Export .ics
+                    </a>
                     <Button
                         variant="outline-primary"
                         size="sm"
@@ -1681,7 +1688,7 @@ export default function Index({
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
                             <Col md={edit ? 4 : 3}>
                                 <Select2Field

@@ -11,6 +11,7 @@ import {
     Spinner,
 } from "react-bootstrap";
 import { useState } from "react";
+import Swal from "sweetalert2";
 import FlashAlert from "../../../Components/FlashAlert";
 import { showConfirmCustom, showError } from "../../../Helpers/sweetAlert";
 import { formatDateToTime12 } from "../../../Helpers/timeFormat";
@@ -48,20 +49,33 @@ export default function RequestDetail() {
             confirmColor: "#16a34a",
         });
         if (res.isConfirmed) {
-            router.post(`/resource-booking/${reqKey}/approve`, { remarks });
+            router.post(`/resource-booking/${reqKey}/approve`, { remarks }, { preserveScroll: true });
         }
     };
 
     const handleReject = async () => {
-        const res = await showConfirmCustom({
-            title: "Reject Booking Request?",
-            text: "Are you sure you want to reject this booking request?",
+        const res = await Swal.fire({
+            titleText: "Reject Booking Request",
+            text: "Please enter the reason for rejection:",
+            input: "textarea",
+            inputValue: remarks,
+            inputPlaceholder: "Reason for rejection...",
             icon: "warning",
-            confirmText: "Reject",
-            confirmColor: "#dc3545",
+            showCancelButton: true,
+            confirmButtonColor: "#dc3545",
+            cancelButtonColor: "#6c757d",
+            confirmButtonText: "Yes, reject it!",
+            cancelButtonText: "Cancel",
+            inputValidator: (value) => {
+                if (!value || !value.trim()) {
+                    return "Please enter a reason for rejection.";
+                }
+            },
         });
         if (res.isConfirmed) {
-            router.post(`/resource-booking/${reqKey}/reject`, { remarks });
+            router.post(`/resource-booking/${reqKey}/reject`, {
+                remarks: res.value.trim(),
+            }, { preserveScroll: true });
         }
     };
 
@@ -74,7 +88,7 @@ export default function RequestDetail() {
             confirmColor: "#dc3545",
         });
         if (res.isConfirmed) {
-            router.post(`/resource-booking/${reqKey}/cancel`, { remarks });
+            router.post(`/resource-booking/${reqKey}/cancel`, { remarks }, { preserveScroll: true });
         }
     };
 
@@ -87,7 +101,7 @@ export default function RequestDetail() {
             confirmColor: "#dc3545",
         });
         if (res.isConfirmed) {
-            router.delete(`/resource-booking/${reqKey}`);
+            router.delete(`/resource-booking/${reqKey}`, { preserveScroll: true });
         }
     };
 
@@ -100,7 +114,7 @@ export default function RequestDetail() {
             confirmColor: "#0dcaf0",
         });
         if (res.isConfirmed) {
-            router.post(`/resource-booking/${reqKey}/complete`, { remarks });
+            router.post(`/resource-booking/${reqKey}/complete`, { remarks }, { preserveScroll: true });
         }
     };
 
@@ -231,6 +245,66 @@ export default function RequestDetail() {
     };
 
     const items = bookingRequest.items || [];
+
+    const groupedItems = (() => {
+        const map = new Map();
+        for (const item of items) {
+            const key =
+                item.resource_unit_id ??
+                item.resource_unit?.id ??
+                item.resource_unit?.unit_number ??
+                item.id;
+            if (!map.has(key)) {
+                map.set(key, {
+                    key,
+                    resource_unit: item.resource_unit,
+                    dates: [],
+                    starts: [],
+                    ends: [],
+                    statuses: new Set(),
+                });
+            }
+            const group = map.get(key);
+            if (item.booking_start) {
+                const d = new Date(item.booking_start);
+                if (!isNaN(d.getTime())) {
+                    group.starts.push(d);
+                    group.dates.push(item.booking_start);
+                }
+            }
+            if (item.booking_end) {
+                const d = new Date(item.booking_end);
+                if (!isNaN(d.getTime())) {
+                    group.ends.push(d);
+                }
+            }
+            if (item.status) {
+                group.statuses.add(item.status);
+            }
+        }
+        return Array.from(map.values()).map((g) => {
+            g.starts.sort((a, b) => a - b);
+            g.ends.sort((a, b) => a - b);
+            const firstStart = g.starts[0] || null;
+            const lastStart = g.starts[g.starts.length - 1] || null;
+            const firstEnd = g.ends[0] || null;
+            const uniqueDayKeys = new Set(
+                g.starts.map((d) => d.toISOString().slice(0, 10)),
+            );
+            const dateCount = uniqueDayKeys.size;
+            const statusList = Array.from(g.statuses);
+            return {
+                ...g,
+                firstStart,
+                lastStart,
+                firstEnd,
+                dateCount,
+                status: statusList[0] || "pending",
+                mixedStatuses: statusList.length > 1,
+                statusList,
+            };
+        });
+    })();
 
     return (
         <AuthenticatedLayout>
@@ -400,7 +474,7 @@ export default function RequestDetail() {
 
                             <h6 className="fw-semibold mb-2">
                                 <i className="bi bi-grid-3x3-gap me-2 text-primary"></i>
-                                Booked Resource Units ({items.length})
+                                Booked Resource Units ({groupedItems.length})
                             </h6>
                             <Table responsive hover size="sm" className="border">
                                 <thead className="table-light">
@@ -413,42 +487,49 @@ export default function RequestDetail() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {items.map((item) => {
-                                        const start = item.booking_start
-                                            ? new Date(item.booking_start)
-                                            : null;
-                                        const end = item.booking_end
-                                            ? new Date(item.booking_end)
-                                            : null;
+                                    {groupedItems.map((group) => {
+                                        const dateStr =
+                                            group.firstStart &&
+                                            group.lastStart &&
+                                            group.dateCount > 1
+                                                ? `${formatDate(group.firstStart)} → ${formatDate(group.lastStart)} (${group.dateCount} days)`
+                                                : group.firstStart
+                                                  ? formatDate(group.firstStart)
+                                                  : "-";
                                         const timeStr =
-                                            start && end
-                                                ? `${formatDateToTime12(start)} - ${formatDateToTime12(end)}`
+                                            group.firstStart && group.firstEnd
+                                                ? `${formatDateToTime12(group.firstStart)} - ${formatDateToTime12(group.firstEnd)}`
                                                 : "-";
 
                                         return (
-                                            <tr key={item.id}>
+                                            <tr key={group.key}>
                                                 <td className="fw-semibold">
-                                                    {item.resource_unit
+                                                    {group.resource_unit
                                                         ?.unit_number || "-"}
                                                 </td>
                                                 <td>
-                                                    {item.resource_unit?.resource
+                                                    {group.resource_unit?.resource
                                                         ?.name || "-"}
                                                 </td>
-                                                <td>
-                                                    {formatDate(
-                                                        item.booking_start,
-                                                    )}
-                                                </td>
+                                                <td>{dateStr}</td>
                                                 <td>{timeStr}</td>
                                                 <td>
-                                                    <Badge
-                                                        bg={itemStatusBadge(
-                                                            item.status,
+                                                    <div className="d-flex flex-wrap gap-1">
+                                                        {group.statusList.map(
+                                                            (st) => (
+                                                                <Badge
+                                                                    key={st}
+                                                                    bg={itemStatusBadge(
+                                                                        st,
+                                                                    )}
+                                                                >
+                                                                    {humanize(
+                                                                        st,
+                                                                    )}
+                                                                </Badge>
+                                                            ),
                                                         )}
-                                                    >
-                                                        {humanize(item.status)}
-                                                    </Badge>
+                                                    </div>
                                                 </td>
                                             </tr>
                                         );

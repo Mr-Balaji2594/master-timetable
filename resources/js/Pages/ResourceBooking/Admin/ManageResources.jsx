@@ -62,9 +62,9 @@ export default function ManageResources() {
     const submit = handleSubmit((data) => {
         const done = () => { setShow(false); setEdit(null) }
         if (edit) {
-            router.put(`/resources/${edit.id}`, data, { onSuccess: done })
+            router.put(`/resources/${edit.id}`, data, { onSuccess: done, preserveScroll: true })
         } else {
-            router.post('/resources', data, { onSuccess: done })
+            router.post('/resources', data, { onSuccess: done, preserveScroll: true })
         }
     })
 
@@ -74,7 +74,7 @@ export default function ManageResources() {
             `Delete resource "${resource.name}"? This cannot be undone.`,
         )
         if (result.isConfirmed) {
-            router.delete(`/resources/${resource.id}`)
+            router.delete(`/resources/${resource.id}`, { preserveScroll: true })
         }
     }
 
@@ -399,7 +399,7 @@ export default function ManageResources() {
                 </Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
 
                         <Form.Group className="mb-3">
                             <Form.Label>Resource Name *</Form.Label>

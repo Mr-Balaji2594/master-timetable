@@ -135,6 +135,7 @@ export default function Index({ assignments, employees, subjects, departments })
         <AuthenticatedLayout>
             <Head title="Staff Subjects - Master Timetable" />
             <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <div>
@@ -297,7 +298,7 @@ export default function Index({ assignments, employees, subjects, departments })
                 <Modal.Header closeButton><Modal.Title>Assign Subjects</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         {!isStaff && <Select2Field name="employee_id" label="Employee" control={control} errors={errors}
                             options={employees.map(e => ({ value: e.id, label: `${e.name} (${e.emp_id})` }))} isClearable={false} />}
                         <Form.Label>Subjects</Form.Label>

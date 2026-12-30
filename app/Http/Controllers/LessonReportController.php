@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AcademicCalendar;
+use App\Models\Compensation;
 use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\LessonPlan;
@@ -163,14 +164,55 @@ class LessonReportController extends Controller
 
         $substitutions = SubstitutionDuty::query()
             ->whereIn('status', ['pending', 'completed'])
-            ->when($user->isStaff(), fn ($q) => $q->where('substitute_employee_id', $user->id))
-            ->when($deptEmployeeIds !== null, fn ($q) => $q->whereIn('substitute_employee_id', $deptEmployeeIds))
+            ->when($user->isStaff(), fn ($q) => $q->where(function ($sub) use ($user) {
+                $sub->where('substitute_employee_id', $user->id)
+                    ->orWhere('original_employee_id', $user->id);
+            }))
+            ->when($deptEmployeeIds !== null, fn ($q) => $q->where(function ($sub) use ($deptEmployeeIds) {
+                $sub->whereIn('substitute_employee_id', $deptEmployeeIds)
+                    ->orWhereIn('original_employee_id', $deptEmployeeIds);
+            }))
             ->orderByDesc('leave_date')
             ->limit(1000)
             ->toBase()
             ->get([
-                'original_employee_id', 'substitute_employee_id', 'leave_date',
+                'id', 'original_employee_id', 'substitute_employee_id', 'leave_date',
                 'status', 'compensated', 'compensation_hours',
+            ])
+            ->map(fn ($s) => [
+                'id' => (int) $s->id,
+                'original_employee_id' => $s->original_employee_id !== null ? (int) $s->original_employee_id : null,
+                'substitute_employee_id' => $s->substitute_employee_id !== null ? (int) $s->substitute_employee_id : null,
+                'leave_date' => $s->leave_date ? substr((string) $s->leave_date, 0, 10) : null,
+                'status' => $s->status,
+                'compensated' => (bool) $s->compensated,
+                'compensation_hours' => $s->compensation_hours !== null ? (float) $s->compensation_hours : 0.0,
+            ]);
+
+        $compensations = Compensation::query()
+            ->whereIn('status', ['pending', 'completed', 'approved'])
+            ->when($user->isStaff(), fn ($q) => $q->where(function ($sub) use ($user) {
+                $sub->where('substitute_employee_id', $user->id)
+                    ->orWhere('original_employee_id', $user->id);
+            }))
+            ->when($deptEmployeeIds !== null, fn ($q) => $q->where(function ($sub) use ($deptEmployeeIds) {
+                $sub->whereIn('substitute_employee_id', $deptEmployeeIds)
+                    ->orWhereIn('original_employee_id', $deptEmployeeIds);
+            }))
+            ->orderByDesc('leave_date')
+            ->limit(1000)
+            ->toBase()
+            ->get([
+                'id', 'original_employee_id', 'substitute_employee_id',
+                'leave_date', 'compensation_date', 'status',
+            ])
+            ->map(fn ($c) => [
+                'id' => (int) $c->id,
+                'original_employee_id' => $c->original_employee_id !== null ? (int) $c->original_employee_id : null,
+                'substitute_employee_id' => $c->substitute_employee_id !== null ? (int) $c->substitute_employee_id : null,
+                'leave_date' => $c->leave_date ? substr((string) $c->leave_date, 0, 10) : null,
+                'compensation_date' => $c->compensation_date ? substr((string) $c->compensation_date, 0, 10) : null,
+                'status' => $c->status,
             ]);
 
         $lopByEmployee = Employee::query()
@@ -217,6 +259,7 @@ class LessonReportController extends Controller
             'subjects' => $subjects,
             'leaves' => $leaves,
             'substitutions' => $substitutions,
+            'compensations' => $compensations,
             'lopByEmployee' => $lopByEmployee,
             'academicWorkingDays' => $workingDays,
             'academicSemesterCollegeDays' => $semesterCollegeDays,

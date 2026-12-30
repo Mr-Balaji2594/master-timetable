@@ -445,7 +445,7 @@ export default function Index({
                 </Modal.Header>
                 <Form onSubmit={handleSubmit(onSubmit)}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Row>
                             <Col md={4}>
                                 <Select2Field

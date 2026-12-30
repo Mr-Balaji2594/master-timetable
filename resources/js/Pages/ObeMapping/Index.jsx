@@ -1,4 +1,4 @@
-import { Head, router, useForm } from "@inertiajs/react";
+import { Head, router, useForm, usePage } from "@inertiajs/react";
 import { useEffect, useMemo, useState } from "react";
 import {
     Badge,
@@ -48,6 +48,7 @@ export default function Index({
     canManageGlobalPos = false,
     canManageAnyPo = false,
 }) {
+    const { flash } = usePage().props;
     const [activeTab, setActiveTab] = useState(tab || "matrix");
     const [matrixDraft, setMatrixDraft] = useState(mappings || {});
     const [dirtyMatrix, setDirtyMatrix] = useState(false);
@@ -256,7 +257,8 @@ export default function Index({
     return (
         <AuthenticatedLayout>
             <Head title="OBE & CO-PO Mapping" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>

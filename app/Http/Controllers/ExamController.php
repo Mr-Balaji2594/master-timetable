@@ -24,10 +24,37 @@ class ExamController extends Controller
         return $user && ($user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal() || $user->isOfficeAdmin());
     }
 
+    private function canSchedule(): bool
+    {
+        $user = Auth::user();
+
+        return $this->canManage() || ($user && $user->actsAsHOD());
+    }
+
+    private function ensureClassInHodScope(?int $classId): void
+    {
+        $user = Auth::user();
+        if ($this->canManage()) {
+            return;
+        }
+        if (! $user || ! $user->actsAsHOD()) {
+            abort(403, 'Unauthorized');
+        }
+        if ($classId === null) {
+            abort(403, 'HODs must select a class from their own department.');
+        }
+        $deptId = SchoolClass::where('id', $classId)->value('department_id');
+        if (! $user->managesDepartment($deptId !== null ? (int) $deptId : null)) {
+            abort(403, 'HODs can only manage examinations for their own department.');
+        }
+    }
+
     public function index()
     {
         $user = Auth::user();
         $canManage = $this->canManage();
+        $canSchedule = $this->canSchedule();
+        $hodDeptIds = (! $canManage && $user->actsAsHOD()) ? $user->managedDepartmentIds() : null;
 
         $schedulesQuery = ExamSchedule::query()
             ->with([
@@ -40,7 +67,13 @@ class ExamController extends Controller
             ->orderByDesc('exam_date')
             ->orderBy('session');
 
-        if (! $canManage && $user->isStaff()) {
+        if ($hodDeptIds !== null) {
+            $schedulesQuery->where(function ($q) use ($hodDeptIds, $user) {
+                $q->whereHas('schoolClass', fn ($c) => $c->whereIn('department_id', $hodDeptIds))
+                    ->orWhereHas('invigilations', fn ($i) => $i->where('employee_id', $user->id))
+                    ->orWhere('created_by', $user->id);
+            });
+        } elseif (! $canManage && $user->isStaff()) {
             $schedulesQuery->whereHas('invigilations', fn ($q) => $q->where('employee_id', $user->id));
         }
 
@@ -91,15 +124,48 @@ class ExamController extends Controller
             ->sortBy('name')
             ->values();
 
-        $classes = collect(ReferenceCache::classes())->map(fn ($c) => [
-            'id' => $c['id'],
-            'label' => "{$c['name']} - " . ($c['department']['name'] ?? '') . " - {$c['year']}",
-        ])->values();
+        $coreDeptIds = collect(ReferenceCache::classes())
+            ->pluck('department_id')
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->all();
 
-        $subjects = collect(ReferenceCache::subjects())->map(fn ($s) => [
-            'id' => $s['id'],
-            'label' => "{$s['name']}" . ($s['code'] ? " ({$s['code']})" : ''),
-        ])->values();
+        $departments = collect(ReferenceCache::departments())
+            ->filter(fn ($d) => in_array((int) $d['id'], $coreDeptIds, true))
+            ->when($hodDeptIds !== null, fn ($c) => $c->filter(fn ($d) => in_array((int) $d['id'], $hodDeptIds, true)))
+            ->map(fn ($d) => [
+                'id' => (int) $d['id'],
+                'name' => $d['name'],
+            ])
+            ->values();
+
+        $classes = collect(ReferenceCache::classes())
+            ->when($hodDeptIds !== null, fn ($c) => $c->filter(fn ($cl) => in_array((int) ($cl['department_id'] ?? 0), $hodDeptIds, true)))
+            ->map(fn ($c) => [
+                'id' => $c['id'],
+                'year' => $c['year'] ?? null,
+                'department_id' => $c['department_id'] ?? null,
+                'label' => "{$c['name']} - " . ($c['department']['name'] ?? '') . " - {$c['year']}",
+            ])->values();
+
+        $subjects = collect(ReferenceCache::subjects())->map(function ($s) {
+            $yearNorm = strtoupper(trim((string) ($s['year'] ?? '')));
+            $isYear1or2 = $yearNorm === '' || in_array($yearNorm, ['I', 'II', '1', '2', 'I YEAR', 'II YEAR', '1ST YEAR', '2ND YEAR'], true);
+            $nameLower = strtolower((string) ($s['name'] ?? ''));
+            $isLangCommon = $isYear1or2 && (bool) preg_match('/\b(tamil|english)\b/i', $nameLower);
+            $isCommon = (bool) ($s['is_common'] ?? false) || $isLangCommon;
+
+            return [
+                'id' => $s['id'],
+                'department_id' => $s['department_id'] ?? null,
+                'year' => $s['year'] ?? null,
+                'is_common' => $isCommon,
+                'is_lang_common' => $isLangCommon,
+                'sem_mode' => $s['sem_mode'] ?? null,
+                'label' => "{$s['name']}" . ($s['code'] ? " ({$s['code']})" : '') . ($isCommon ? ' [Common]' : ''),
+            ];
+        })->values();
 
         $myDuties = $schedules->flatMap(function ($s) use ($user) {
             return collect($s['invigilations'])
@@ -119,16 +185,18 @@ class ExamController extends Controller
             'schedules' => $schedules,
             'myDuties' => $myDuties,
             'staff' => $staff,
+            'departments' => $departments,
             'classes' => $classes,
             'subjects' => $subjects,
             'defaultSemester' => setting('academic_semester', 'Odd'),
             'canManage' => $canManage,
+            'canSchedule' => $canSchedule,
         ]);
     }
 
     public function store()
     {
-        if (! $this->canManage()) {
+        if (! $this->canSchedule()) {
             abort(403, 'Unauthorized');
         }
 
@@ -144,6 +212,8 @@ class ExamController extends Controller
             'room_no' => ['nullable', 'string', 'max:40'],
             'notes' => ['nullable', 'string', 'max:300'],
         ]);
+
+        $this->ensureClassInHodScope(isset($data['class_id']) ? (int) $data['class_id'] : null);
 
         $schedule = ExamSchedule::create([
             ...$data,
@@ -156,11 +226,79 @@ class ExamController extends Controller
         return redirect()->back()->with('success', 'Exam schedule added.');
     }
 
-    public function update(ExamSchedule $examSchedule)
+    public function storeBulk()
     {
-        if (! $this->canManage()) {
+        if (! $this->canSchedule()) {
             abort(403, 'Unauthorized');
         }
+
+        $data = request()->validate([
+            'exam_name' => ['required', 'string', 'max:120'],
+            'session' => ['required', 'in:FN,AN'],
+            'start_time' => ['nullable', 'string', 'max:8'],
+            'end_time' => ['nullable', 'string', 'max:8'],
+            'semester' => ['nullable', 'string', 'max:10'],
+            'class_id' => ['nullable', 'integer', 'exists:classes,id'],
+            'room_no' => ['nullable', 'string', 'max:40'],
+            'notes' => ['nullable', 'string', 'max:300'],
+            'days' => ['required', 'array', 'min:1', 'max:30'],
+            'days.*.exam_date' => ['required', 'date'],
+            'days.*.subject_id' => ['nullable', 'integer', 'exists:subjects,id'],
+            'days.*.session' => ['nullable', 'in:FN,AN'],
+            'days.*.room_no' => ['nullable', 'string', 'max:40'],
+        ]);
+
+        $this->ensureClassInHodScope(isset($data['class_id']) ? (int) $data['class_id'] : null);
+
+        $semester = $data['semester'] ?? setting('academic_semester', 'Odd');
+        $now = now();
+        $userId = (int) Auth::id();
+        $rows = [];
+
+        foreach ($data['days'] as $dayRow) {
+            if (empty($dayRow['subject_id'])) {
+                continue;
+            }
+            $rows[] = [
+                'exam_name' => $data['exam_name'],
+                'exam_date' => $dayRow['exam_date'],
+                'session' => $dayRow['session'] ?? $data['session'],
+                'start_time' => $data['start_time'] ?? null,
+                'end_time' => $data['end_time'] ?? null,
+                'semester' => $semester,
+                'class_id' => $data['class_id'] ?? null,
+                'subject_id' => (int) $dayRow['subject_id'],
+                'room_no' => $dayRow['room_no'] ?? ($data['room_no'] ?? null),
+                'notes' => $data['notes'] ?? null,
+                'created_by' => $userId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
+        }
+
+        if ($rows === []) {
+            return redirect()->back()->with('error', 'Please select at least one subject for the multi-day exam schedule.');
+        }
+
+        DB::transaction(function () use ($rows) {
+            foreach (array_chunk($rows, 100) as $chunk) {
+                ExamSchedule::insert($chunk);
+            }
+        });
+
+        $created = count($rows);
+        audit_log('exam_schedule_bulk_create', "Created {$created} exam schedule(s) for {$data['exam_name']}");
+
+        return redirect()->back()->with('success', "Created {$created} exam schedule(s) for {$data['exam_name']}.");
+    }
+
+    public function update(ExamSchedule $examSchedule)
+    {
+        if (! $this->canSchedule()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $this->ensureClassInHodScope($examSchedule->class_id !== null ? (int) $examSchedule->class_id : null);
 
         $data = request()->validate([
             'exam_name' => ['required', 'string', 'max:120'],
@@ -174,6 +312,8 @@ class ExamController extends Controller
             'room_no' => ['nullable', 'string', 'max:40'],
             'notes' => ['nullable', 'string', 'max:300'],
         ]);
+
+        $this->ensureClassInHodScope(isset($data['class_id']) ? (int) $data['class_id'] : null);
 
         $examSchedule->update([
             ...$data,
@@ -187,9 +327,11 @@ class ExamController extends Controller
 
     public function destroy(ExamSchedule $examSchedule)
     {
-        if (! $this->canManage()) {
+        if (! $this->canSchedule()) {
             abort(403, 'Unauthorized');
         }
+
+        $this->ensureClassInHodScope($examSchedule->class_id !== null ? (int) $examSchedule->class_id : null);
 
         $name = $examSchedule->exam_name;
         $examSchedule->delete();
@@ -286,7 +428,7 @@ class ExamController extends Controller
 
         $candidates = Employee::query()
             ->where('is_active', true)
-            ->whereNotIn('role', ['admin', 'office_admin', 'principal'])
+            ->whereNotIn('role', ['admin', 'office_admin', 'principal', 'vice_principal'])
             ->when($excludeIds !== [], fn ($q) => $q->whereNotIn('id', $excludeIds))
             ->get(['id', 'name'])
             ->sortBy(fn ($e) => [(int) ($totalCounts[$e->id] ?? 0), strtolower($e->name)])
@@ -326,6 +468,173 @@ class ExamController extends Controller
         audit_log('exam_invigilation_auto', "Auto-assigned " . count($rows) . " invigilator(s) to exam #{$examSchedule->id}");
 
         return redirect()->back()->with('success', 'Auto-assigned ' . count($rows) . ' balanced invigilator(s).');
+    }
+
+    public function autoAssignAll()
+    {
+        if (! $this->canManage()) {
+            abort(403, 'Unauthorized');
+        }
+
+        $perExam = max(1, min(10, (int) request('count', 1)));
+        $role = in_array(request('duty_role'), ['chief', 'invigilator', 'reliever'], true)
+            ? request('duty_role')
+            : 'invigilator';
+        $scope = request('scope') === 'upcoming' ? 'upcoming' : 'all';
+        $replace = filter_var(request('replace', false), FILTER_VALIDATE_BOOLEAN);
+
+        $schedulesQuery = ExamSchedule::withCount('invigilations')
+            ->orderBy('exam_date')
+            ->orderBy('session');
+
+        if ($scope === 'upcoming') {
+            $schedulesQuery->whereDate('exam_date', '>=', now()->toDateString());
+        }
+
+        $allScoped = $schedulesQuery->get();
+        if ($allScoped->isEmpty()) {
+            $totalExams = ExamSchedule::count();
+
+            return redirect()->back()->with(
+                'error',
+                $scope === 'upcoming' && $totalExams > 0
+                    ? "No upcoming exam schedules found ({$totalExams} past exam(s) exist). Change Exam Scope to \"All exams\" to assign them."
+                    : 'No exam schedules found. Please add or import exam slots first.'
+            );
+        }
+
+        $schedules = $replace
+            ? $allScoped->values()
+            : $allScoped->filter(fn ($s) => (int) $s->invigilations_count < $perExam)->values();
+
+        if ($schedules->isEmpty()) {
+            return redirect()->back()->with(
+                'error',
+                'All selected exams already have at least ' . $perExam . ' invigilator(s). Increase the count or enable "Replace & rebalance all".'
+            );
+        }
+
+        $staffList = Employee::query()
+            ->where('is_active', true)
+            ->whereNotIn('role', ['admin', 'office_admin', 'principal', 'vice_principal'])
+            ->get(['id', 'name']);
+
+        if ($staffList->isEmpty()) {
+            return redirect()->back()->with('error', 'No eligible faculty found for exam duty.');
+        }
+
+        $replaceIds = $replace ? $schedules->pluck('id')->all() : [];
+
+        $totalCounts = ExamInvigilation::query()
+            ->when($replaceIds !== [], fn ($q) => $q->whereNotIn('exam_schedule_id', $replaceIds))
+            ->selectRaw('employee_id, COUNT(*) as cnt')
+            ->groupBy('employee_id')
+            ->pluck('cnt', 'employee_id')
+            ->map(fn ($v) => (int) $v)
+            ->all();
+
+        $existingBySlot = ExamInvigilation::query()
+            ->join('exam_schedules as es', 'es.id', '=', 'exam_invigilations.exam_schedule_id')
+            ->when($replaceIds !== [], fn ($q) => $q->whereNotIn('exam_invigilations.exam_schedule_id', $replaceIds))
+            ->get(['exam_invigilations.employee_id', 'es.exam_date', 'es.session', 'exam_invigilations.exam_schedule_id']);
+
+        $busyByDateSession = [];
+        $assignedByExam = [];
+        foreach ($existingBySlot as $row) {
+            $ds = substr((string) $row->exam_date, 0, 10) . '|' . $row->session;
+            $busyByDateSession[$ds][(int) $row->employee_id] = true;
+            $assignedByExam[(int) $row->exam_schedule_id][(int) $row->employee_id] = true;
+        }
+
+        $minDate = $schedules->first()->exam_date->toDateString();
+        $maxDate = $schedules->last()->exam_date->toDateString();
+        $leaves = LeaveRequest::where('status', 'approved')
+            ->whereNotIn('nature', ['early_permission', 'late_permission'])
+            ->whereDate('leave_date', '<=', $maxDate)
+            ->where(fn ($q) => $q->whereDate('due_date', '>=', $minDate)
+                ->orWhere(fn ($q2) => $q2->whereNull('due_date')->whereDate('leave_date', '>=', $minDate)))
+            ->get(['employee_id', 'leave_date', 'due_date']);
+
+        $now = now();
+        $insertRows = [];
+        $notifiedCounts = [];
+        $filledExams = 0;
+
+        foreach ($schedules as $exam) {
+            $dateStr = $exam->exam_date->toDateString();
+            $ds = $dateStr . '|' . $exam->session;
+            $currentCount = $replace ? 0 : (int) $exam->invigilations_count;
+            $need = $perExam - $currentCount;
+            if ($need <= 0) {
+                continue;
+            }
+
+            $onLeave = [];
+            foreach ($leaves as $lv) {
+                $from = substr((string) $lv->leave_date, 0, 10);
+                $to = $lv->due_date ? substr((string) $lv->due_date, 0, 10) : $from;
+                if ($from <= $dateStr && $to >= $dateStr) {
+                    $onLeave[(int) $lv->employee_id] = true;
+                }
+            }
+
+            $candidates = $staffList
+                ->reject(fn ($e) => isset($busyByDateSession[$ds][(int) $e->id])
+                    || isset($assignedByExam[(int) $exam->id][(int) $e->id])
+                    || isset($onLeave[(int) $e->id]))
+                ->sortBy(fn ($e) => [($totalCounts[(int) $e->id] ?? 0), strtolower($e->name)])
+                ->take($need)
+                ->values();
+
+            if ($candidates->isEmpty()) {
+                continue;
+            }
+
+            $filledExams++;
+            foreach ($candidates as $emp) {
+                $empId = (int) $emp->id;
+                $insertRows[] = [
+                    'exam_schedule_id' => $exam->id,
+                    'employee_id' => $empId,
+                    'room_no' => $exam->room_no,
+                    'duty_role' => $role,
+                    'status' => 'assigned',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+                $busyByDateSession[$ds][$empId] = true;
+                $assignedByExam[(int) $exam->id][$empId] = true;
+                $totalCounts[$empId] = ($totalCounts[$empId] ?? 0) + 1;
+                $notifiedCounts[$empId] = ($notifiedCounts[$empId] ?? 0) + 1;
+            }
+        }
+
+        if ($insertRows === []) {
+            return redirect()->back()->with('error', 'No free eligible staff available to assign.');
+        }
+
+        DB::transaction(function () use ($replaceIds, $insertRows) {
+            if ($replaceIds !== []) {
+                ExamInvigilation::whereIn('exam_schedule_id', $replaceIds)->delete();
+            }
+            foreach (array_chunk($insertRows, 200) as $chunk) {
+                ExamInvigilation::insert($chunk);
+            }
+        });
+
+        foreach ($notifiedCounts as $empId => $cnt) {
+            NotificationService::notify(
+                (int) $empId,
+                'Exam Invigilation Duties Assigned',
+                "You have been auto-assigned {$cnt} exam invigilation duty(ies). Check Exams & Invigilation for details.",
+                'info',
+                '/exams'
+            );
+        }
+
+        audit_log('exam_invigilation_auto_all', 'Auto-assigned ' . count($insertRows) . " invigilation(s) across {$filledExams} exam(s) [scope={$scope}, replace=" . ($replace ? '1' : '0') . ']');
+
+        return redirect()->back()->with('success', 'Auto-assigned ' . count($insertRows) . " balanced duty(ies) across {$filledExams} exam(s).");
     }
 
     public function removeInvigilator(ExamInvigilation $invigilation)

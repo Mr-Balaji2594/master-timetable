@@ -216,7 +216,7 @@ export default function Index({ employees }) {
                 <Modal.Header closeButton><Modal.Title>Edit Leave Balance - {edit?.name}</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         {leaveTypes.map(lt => (
                             <Row key={lt.key} className="mb-2">
                                 {lt.limitKey && <Col><FormField name={lt.limitKey} label={`${lt.label} Limit`} type="number" step="0.5" control={control} errors={errors} /></Col>}

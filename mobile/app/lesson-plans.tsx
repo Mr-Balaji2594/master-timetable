@@ -133,8 +133,8 @@ export default function LessonPlansScreen() {
 
   const query = useQuery({
     queryKey: ['lesson-plans-full', user?.id],
-    queryFn: async () => {
-      const res = await api.get<LessonPlanResponse>('/admin/lesson-plans');
+    queryFn: async ({ signal }) => {
+      const res = await api.get<LessonPlanResponse>('/admin/lesson-plans', { signal });
       return res.data;
     },
     enabled: Boolean(user?.id),
@@ -146,17 +146,47 @@ export default function LessonPlansScreen() {
   const myTimetable = query.data?.meta?.my_timetable || [];
   const academicDays = query.data?.meta?.academic_days || {};
 
-  const selectedClass = useMemo(
-    () => myClasses.find((c) => c.id === classId) || null,
-    [myClasses, classId]
-  );
-  const selectedSubject = useMemo(
-    () => mySubjects.find((s) => s.id === subjectId) || null,
-    [mySubjects, subjectId]
-  );
+  const selectedClass = useMemo(() => {
+    if (classId == null) return null;
+    const found = myClasses.find((c) => Number(c.id) === Number(classId));
+    if (found) return found;
+    if (editing && Number(editing.class_id) === Number(classId) && editing.class_name) {
+      return { id: Number(editing.class_id), name: editing.class_name };
+    }
+    return null;
+  }, [myClasses, classId, editing]);
+
+  const selectedSubject = useMemo(() => {
+    if (subjectId == null) return null;
+    const found = mySubjects.find((s) => Number(s.id) === Number(subjectId));
+    if (found) return found;
+    if (editing && Number(editing.subject_id) === Number(subjectId) && editing.subject_name) {
+      return {
+        id: Number(editing.subject_id),
+        name: editing.subject_name,
+        code: editing.subject_code || undefined,
+      };
+    }
+    return null;
+  }, [mySubjects, subjectId, editing]);
+
+  const scopedSubjects = useMemo(() => {
+    const isPrivileged = Boolean(
+      user?.is_admin || user?.role === 'principal' || user?.role === 'vice_principal'
+    );
+    if (!classId || isPrivileged) return mySubjects;
+    const matchedIds = new Set(
+      myTimetable
+        .filter((s) => s.class_id === classId && s.subject_id)
+        .map((s) => s.subject_id as number)
+    );
+    if (matchedIds.size === 0) return mySubjects;
+    const narrowed = mySubjects.filter((s) => matchedIds.has(s.id));
+    return narrowed.length > 0 ? narrowed : mySubjects;
+  }, [classId, mySubjects, myTimetable, user?.is_admin, user?.role]);
 
   const pickerItems = useMemo(() => {
-    const source = pickerType === 'class' ? myClasses : mySubjects;
+    const source = pickerType === 'class' ? myClasses : scopedSubjects;
     const q = pickerSearch.trim().toLowerCase();
     if (!q) return source;
     return source.filter(
@@ -164,7 +194,7 @@ export default function LessonPlansScreen() {
         it.name.toLowerCase().includes(q) ||
         (it.code || '').toLowerCase().includes(q)
     );
-  }, [pickerType, myClasses, mySubjects, pickerSearch]);
+  }, [pickerType, myClasses, scopedSubjects, pickerSearch]);
 
   const filteredItems = useMemo(() => {
     if (statusFilter === 'all') return items;
@@ -306,7 +336,7 @@ export default function LessonPlansScreen() {
       {/* Header */}
       <View className="flex-row items-center justify-between border-b border-border bg-card px-4 pt-12 pb-3">
         <Pressable onPress={() => router.back()} className="flex-row items-center gap-2 py-1">
-          <ArrowLeft size={20} color="#172033" />
+          <ArrowLeft size={20} color={isDark ? '#f8fafc' : '#172033'} />
           <View>
             <Text className="text-base font-bold text-ink">Lesson Plans</Text>
             {activeSemester ? (
@@ -323,47 +353,81 @@ export default function LessonPlansScreen() {
       </View>
 
       {/* Status filter pills */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        className="flex-grow-0 border-b border-border bg-card"
-        contentContainerStyle={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8 }}
-      >
-        {STATUS_FILTERS.map((f) => {
-          const active = statusFilter === f.key;
-          return (
-            <Pressable
-              key={f.key}
-              onPress={() => setStatusFilter(f.key)}
-              className={
-                active
-                  ? 'rounded-full bg-brand px-3.5 py-1.5'
-                  : 'rounded-full border border-border bg-surface px-3.5 py-1.5'
-              }
-            >
-              <Text className={active ? 'text-xs font-bold text-white' : 'text-xs font-semibold text-muted'}>
-                {f.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+      <View className="border-b border-border bg-card">
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0, flexShrink: 0 }}
+          contentContainerStyle={{
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            gap: 8,
+            alignItems: 'center',
+          }}
+        >
+          {STATUS_FILTERS.map((f) => {
+            const active = statusFilter === f.key;
+            return (
+              <Pressable
+                key={f.key}
+                onPress={() => setStatusFilter(f.key)}
+                style={
+                  active
+                    ? { backgroundColor: isDark ? '#2563eb' : '#142b4a' }
+                    : undefined
+                }
+                className={
+                  active
+                    ? 'rounded-full px-4 py-2'
+                    : 'rounded-full border border-border bg-surface px-4 py-2'
+                }
+              >
+                <Text
+                  className={
+                    active
+                      ? 'text-xs font-bold text-white'
+                      : 'text-xs font-semibold text-muted'
+                  }
+                >
+                  {f.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
 
-      {/* List */}
-      <ScrollView
+      {/* Virtualized List */}
+      <FlatList
+        data={query.isLoading ? [] : filteredItems}
+        keyExtractor={(lp) => String(lp.id)}
         contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 40 }}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews
         refreshControl={
           <RefreshControl refreshing={query.isRefetching} onRefresh={() => { query.refetch(); }} />
         }
-      >
-        {query.isLoading ? <SkeletonList count={4} /> : null}
-        {query.error ? (
-          <View className="rounded-xl border border-red-200 bg-red-50 p-3">
-            <Text className="text-xs text-red-600">{extractApiError(query.error)}</Text>
-          </View>
-        ) : null}
-
-        {filteredItems.map((lp) => {
+        ListHeaderComponent={
+          <>
+            {query.isLoading ? <SkeletonList count={4} /> : null}
+            {query.error ? (
+              <View className="rounded-xl border border-red-200 bg-red-50 p-3 mb-2">
+                <Text className="text-xs text-red-600">{extractApiError(query.error)}</Text>
+              </View>
+            ) : null}
+          </>
+        }
+        ListEmptyComponent={
+          !query.isLoading ? (
+            <Card className="items-center py-8 gap-2">
+              <Text className="text-sm font-semibold text-ink">No lesson plans found</Text>
+              <CardDescription>Tap &ldquo;New Plan&rdquo; above to add one.</CardDescription>
+            </Card>
+          ) : undefined
+        }
+        renderItem={({ item: lp }) => {
           const periodLabel = lp.period_to ? `P${lp.period}–P${lp.period_to}` : `P${lp.period || '-'}`;
           const canEditDelete = (lp.is_owner || user?.is_admin) && lp.status !== 'approved';
           const canActApproval =
@@ -372,7 +436,7 @@ export default function LessonPlansScreen() {
             (lp.status === 'pending_hod' || lp.status === 'pending_principal');
 
           return (
-            <Card key={lp.id} className="gap-2">
+            <Card className="gap-2">
               <View className="flex-row items-start justify-between gap-2">
                 <Text className="text-sm font-bold text-ink flex-1">{lp.topic}</Text>
                 <Badge
@@ -413,7 +477,7 @@ export default function LessonPlansScreen() {
                         label="Edit"
                         variant="outline"
                         size="sm"
-                        icon={<Pencil size={13} color="#172033" />}
+                        icon={<Pencil size={13} color={isDark ? '#f8fafc' : '#172033'} />}
                         className="flex-1"
                         onPress={() => openEdit(lp)}
                       />
@@ -454,15 +518,8 @@ export default function LessonPlansScreen() {
               ) : null}
             </Card>
           );
-        })}
-
-        {!query.isLoading && filteredItems.length === 0 ? (
-          <Card className="items-center py-8 gap-2">
-            <Text className="text-sm font-semibold text-ink">No lesson plans found</Text>
-            <CardDescription>Tap &ldquo;New Plan&rdquo; above to add one.</CardDescription>
-          </Card>
-        ) : null}
-      </ScrollView>
+        }}
+      />
 
       {/* Create / Edit Bottom Sheet */}
       <BottomSheetModal

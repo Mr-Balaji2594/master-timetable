@@ -167,12 +167,38 @@ class AcademicAdminController extends Controller
 
     public function subjects(Request $request): JsonResponse
     {
+        $user = $request->user();
         $departmentId = $request->query('department_id');
 
-        $items = Subject::query()
+        $query = Subject::query()
+            ->forActiveSemester()
             ->with('department:id,name')
             ->when($departmentId && is_numeric($departmentId), fn ($q) => $q->where('department_id', (int) $departmentId))
-            ->orderBy('code')
+            ->orderBy('code');
+
+        $isPrivileged = $user->isAdmin() || $user->isPrincipal() || $user->isVicePrincipal();
+        if (! $isPrivileged) {
+            if ($user->actsAsHOD()) {
+                $query->whereIn('department_id', $user->managedDepartmentIds());
+            } else {
+                $assignedSubIds = \App\Models\EmployeeSubject::where('employee_id', $user->id)
+                    ->forActiveSemester()
+                    ->pluck('subject_id');
+                $timetableSubIds = \App\Models\TimetableSlot::where('employee_id', $user->id)
+                    ->forActiveSemester()
+                    ->pluck('subject_id')
+                    ->filter();
+                $subIds = $assignedSubIds->merge($timetableSubIds)->map(fn ($id) => (int) $id)->unique()->all();
+
+                if (! empty($subIds)) {
+                    $query->whereIn('id', $subIds);
+                } else {
+                    $query->where('department_id', $user->department_id);
+                }
+            }
+        }
+
+        $items = $query
             ->limit(200)
             ->get()
             ->map(fn (Subject $s) => [

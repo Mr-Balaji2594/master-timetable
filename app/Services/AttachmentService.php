@@ -34,7 +34,10 @@ class AttachmentService
         $filename = Str::uuid()->toString() . '.' . $ext;
         $path = $safeFolder . '/' . $filename;
 
-        Storage::disk('local')->putFileAs($safeFolder, $file, $filename);
+        $stored = Storage::disk('local')->putFileAs($safeFolder, $file, $filename);
+        if ($stored === false || ! Storage::disk('local')->exists($path)) {
+            throw new \RuntimeException('Failed to store attachment file on disk. Check storage/app/private permissions.');
+        }
 
         $originalName = basename(str_replace(['\\', '/'], '_', (string) $file->getClientOriginalName()));
         $originalName = preg_replace('/[\r\n\0]+/', '', $originalName) ?: $filename;

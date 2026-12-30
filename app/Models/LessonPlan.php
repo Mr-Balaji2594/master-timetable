@@ -15,7 +15,7 @@ class LessonPlan extends Model
         'employee_id', 'class_id', 'subject_id',
         'day', 'period', 'period_to', 'semester', 'topic', 'description',
         'attachment_path', 'attachment_name', 'resource_url',
-        'unit', 'co_code', 'bloom_level', 'plan_date', 'status',
+        'unit', 'co_code', 'bloom_level', 'plan_date', 'status', 'rejection_reason',
         'hod_approved_by', 'hod_approved_at',
         'principal_approved_by', 'principal_approved_at',
     ];

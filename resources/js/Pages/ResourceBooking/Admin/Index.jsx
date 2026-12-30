@@ -132,14 +132,14 @@ export default function AdminIndex() {
         if (result.isConfirmed) {
             router.post(`/resource-booking/${id}/approve`, {
                 remarks: "Approved",
-            });
+            }, { preserveScroll: true });
         }
     };
 
     const handleReject = async (id) => {
         const result = await Swal.fire({
             titleText: "Reject Booking Request",
-            text: "Enter rejection remarks (optional):",
+            text: "Please enter the reason for rejection:",
             input: "textarea",
             inputPlaceholder: "Reason for rejection...",
             icon: "warning",
@@ -148,12 +148,16 @@ export default function AdminIndex() {
             cancelButtonColor: "#6c757d",
             confirmButtonText: "Yes, reject it!",
             cancelButtonText: "Cancel",
-            inputValidator: () => undefined,
+            inputValidator: (value) => {
+                if (!value || !value.trim()) {
+                    return "Please enter a reason for rejection.";
+                }
+            },
         });
         if (result.isConfirmed) {
             router.post(`/resource-booking/${id}/reject`, {
-                remarks: result.value || "",
-            });
+                remarks: result.value.trim(),
+            }, { preserveScroll: true });
         }
     };
 
@@ -168,7 +172,7 @@ export default function AdminIndex() {
         if (result.isConfirmed) {
             router.post(`/resource-booking/${id}/complete`, {
                 remarks: "",
-            });
+            }, { preserveScroll: true });
         }
     };
 
@@ -181,7 +185,7 @@ export default function AdminIndex() {
             confirmColor: "#dc3545",
         });
         if (result.isConfirmed) {
-            router.delete(`/resource-booking/${id}`);
+            router.delete(`/resource-booking/${id}`, { preserveScroll: true });
         }
     };
 
@@ -558,14 +562,17 @@ export default function AdminIndex() {
                             <tbody>
                                 {filteredRequests.map((req) => {
                                     const firstItem = req.items?.[0];
-                                    const unitNumbers =
-                                        req.items
-                                            ?.map(
-                                                (i) =>
-                                                    i.resource_unit
-                                                        ?.unit_number,
-                                            )
-                                            .filter(Boolean) || [];
+                                    const unitNumbers = [
+                                        ...new Set(
+                                            req.items
+                                                ?.map(
+                                                    (i) =>
+                                                        i.resource_unit
+                                                            ?.unit_number,
+                                                )
+                                                .filter(Boolean) || [],
+                                        ),
+                                    ];
                                     const safeDate = (v) => {
                                         if (!v) return null;
                                         try {

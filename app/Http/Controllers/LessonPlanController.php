@@ -331,23 +331,24 @@ class LessonPlanController extends Controller
     {
         $user = Auth::user();
 
-        if (!$user->actsAsHOD()) {
+        if (!$user->actsAsHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
             abort(403, 'Unauthorized');
         }
 
-        if ($lessonPlan->status !== 'pending_hod') {
-            return redirect()->back()->with('error', 'Lesson plan is already ' . $lessonPlan->status);
+        $status = $lessonPlan->status ?: 'pending_hod';
+        if ($status !== 'pending_hod') {
+            return redirect()->back()->with('error', 'Lesson plan is already ' . $status);
         }
 
-        if ($lessonPlan->employee_id === $user->id) {
+        if ((int) $lessonPlan->employee_id === (int) $user->id) {
             return redirect()->back()->with('error', 'You cannot approve your own lesson plan');
         }
 
-        if (! $user->managesDepartment($lessonPlan->employee?->department_id !== null ? (int) $lessonPlan->employee->department_id : null)) {
+        if ($user->actsAsHOD() && ! $user->managesDepartment($lessonPlan->employee?->department_id !== null ? (int) $lessonPlan->employee->department_id : null)) {
             return redirect()->back()->with('error', 'You can only approve plans from your department');
         }
 
-        if (setting('hod_forward_window_enabled', true)) {
+        if ($user->actsAsHOD() && setting('hod_forward_window_enabled', true)) {
             $windowDays = max(1, (int) setting('hod_forward_window_days', 3));
             $cutoff = now()->startOfDay()->subDays($windowDays - 1);
             $refDate = $lessonPlan->created_at ?? $lessonPlan->plan_date;
@@ -368,6 +369,14 @@ class LessonPlanController extends Controller
             'Lesson Plan Forwarded',
             "Your lesson plan \"{$lessonPlan->topic}\" was forwarded to the Principal by HOD.",
             'info',
+            '/lesson-plans'
+        );
+        $principalIds = Employee::whereIn('role', ['principal', 'admin'])->where('is_active', true)->pluck('id');
+        \App\Services\NotificationService::notifyMany(
+            $principalIds,
+            'Lesson Plan Pending Approval',
+            "Lesson plan \"{$lessonPlan->topic}\" was forwarded by HOD and needs your approval.",
+            'warning',
             '/lesson-plans'
         );
 
@@ -469,12 +478,18 @@ class LessonPlanController extends Controller
             return redirect()->back()->with('error', 'Lesson plan cannot be rejected at this stage');
         }
 
-        $lessonPlan->update(['status' => 'rejected']);
-        audit_log('lesson_plan_reject', "Rejected lesson plan #{$lessonPlan->id}");
+        $reason = trim((string) request()->input('rejection_reason', ''));
+        $reason = $reason !== '' ? mb_substr($reason, 0, 500) : null;
+        $updates = ['status' => 'rejected'];
+        if ($reason !== null && \Illuminate\Support\Facades\Schema::hasColumn('lesson_plans', 'rejection_reason')) {
+            $updates['rejection_reason'] = $reason;
+        }
+        $lessonPlan->update($updates);
+        audit_log('lesson_plan_reject', "Rejected lesson plan #{$lessonPlan->id}" . ($reason ? " (reason: {$reason})" : ''));
         \App\Services\NotificationService::notify(
             (int) $lessonPlan->employee_id,
             'Lesson Plan Rejected',
-            "Your lesson plan \"{$lessonPlan->topic}\" was rejected.",
+            "Your lesson plan \"{$lessonPlan->topic}\" was rejected." . ($reason ? " Reason: {$reason}" : ''),
             'danger',
             '/lesson-plans'
         );
@@ -554,7 +569,7 @@ class LessonPlanController extends Controller
         $ids = request()->validate(['ids' => ['required', 'array'], 'ids.*' => ['integer']])['ids'];
 
         $query = $this->eligibleBulkQuery($ids)
-            ->where('status', 'pending_hod');
+            ->where(fn($q) => $q->whereNull('status')->orWhere('status', 'pending_hod'));
 
         if ($user->actsAsHOD() && setting('hod_forward_window_enabled', true)) {
             $windowDays = max(1, (int) setting('hod_forward_window_days', 3));

@@ -25,25 +25,34 @@ interface TimetablePayload {
 
 const DAYS = [
   { key: 0, label: 'All' },
-  { key: 1, label: 'Mon' },
-  { key: 2, label: 'Tue' },
-  { key: 3, label: 'Wed' },
-  { key: 4, label: 'Thu' },
-  { key: 5, label: 'Fri' },
-  { key: 6, label: 'Sat' },
+  { key: 1, label: 'Day I' },
+  { key: 2, label: 'Day II' },
+  { key: 3, label: 'Day III' },
+  { key: 4, label: 'Day IV' },
+  { key: 5, label: 'Day V' },
+  { key: 6, label: 'Day VI' },
 ];
 
 export default function TimetableTab() {
-  const { user } = useAuth();
+  const { user, settings } = useAuth();
+  const periodsPerDay = Math.max(1, Math.min(12, Number(settings?.periods_per_day) || 6));
+  const periodTimings = useMemo(() => {
+    const raw = String(settings?.period_timings || '');
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [settings?.period_timings]);
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const { selectedDay, setSelectedDay, offlineMode, setOfflineMode } = useAppStore();
+  const { selectedDay, setSelectedDay, offlineMode, setOfflineMode, themeMode } = useAppStore();
+  const isDark = themeMode === 'dark';
   const canViewDept = Boolean(user?.is_management || user?.acts_as_hod);
   const isExecutive = Boolean(
     user?.is_admin || user?.role === 'principal' || user?.role === 'vice_principal'
   );
   const [scope, setScope] = useState<'my' | 'department'>('my');
-  const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
+  const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('weekly');
   const [search, setSearch] = useState('');
   const [selectedSlot, setSelectedSlot] = useState<TimetableSlotItem | null>(null);
   const detailSheetRef = useRef<BottomSheetModal>(null);
@@ -53,12 +62,13 @@ export default function TimetableTab() {
 
   const timetableQuery = useQuery({
     queryKey: ['timetable', user?.id, scope],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const cached = await readOfflineTimetable(cacheKey);
       try {
         const res = await api.get<{ data: TimetablePayload }>(
           `/timetable/my?scope=${scope}`,
           {
+            signal,
             headers: cached?.etag ? { 'If-None-Match': cached.etag } : undefined,
             validateStatus: (s) => s === 200 || s === 304,
           }
@@ -245,18 +255,33 @@ export default function TimetableTab() {
                     tapLight();
                     setSelectedDay(d.key);
                   }}
-                  className={
-                    active
-                      ? 'rounded-full bg-brand px-4 py-2 shadow-sm'
-                      : 'rounded-full border border-border bg-card px-4 py-2'
-                  }
+                  style={{
+                    borderRadius: 999,
+                    paddingHorizontal: 16,
+                    paddingVertical: 8,
+                    borderWidth: 1,
+                    borderColor: active
+                      ? isDark
+                        ? '#2563eb'
+                        : '#142b4a'
+                      : isDark
+                      ? '#1e2d48'
+                      : '#e2e8f0',
+                    backgroundColor: active
+                      ? isDark
+                        ? '#2563eb'
+                        : '#142b4a'
+                      : isDark
+                      ? '#131e33'
+                      : '#ffffff',
+                  }}
                 >
                   <Text
-                    className={
-                      active
-                        ? 'text-xs font-bold text-white'
-                        : 'text-xs font-semibold text-ink'
-                    }
+                    style={{
+                      fontSize: 12,
+                      fontWeight: active ? '700' : '600',
+                      color: active ? '#ffffff' : isDark ? '#f8fafc' : '#172033',
+                    }}
                   >
                     {d.label}
                   </Text>
@@ -276,7 +301,7 @@ export default function TimetableTab() {
         ) : null}
       </View>
     ),
-    [canViewDept, offlineMode, scope, search, selectedDay, setSelectedDay, timetableQuery.data?.syncedAt, timetableQuery.error, viewMode]
+    [canViewDept, isDark, offlineMode, scope, search, selectedDay, setSelectedDay, timetableQuery.data?.syncedAt, timetableQuery.error, viewMode]
   );
 
   return (
@@ -297,7 +322,13 @@ export default function TimetableTab() {
           {timetableQuery.isLoading && allSlots.length === 0 ? (
             <SkeletonList count={3} />
           ) : (
-            <WeeklyGrid slots={searchedSlots} onSelectSlot={openSlot} />
+            <WeeklyGrid
+              slots={searchedSlots}
+              periodsPerDay={periodsPerDay}
+              periodTimings={periodTimings}
+              showFaculty={scope === 'department'}
+              onSelectSlot={openSlot}
+            />
           )}
         </ScrollView>
       ) : (

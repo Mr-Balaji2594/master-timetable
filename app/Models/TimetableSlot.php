@@ -15,7 +15,7 @@ class TimetableSlot extends Model
     protected $fillable = [
         'class_id', 'subject_id', 'employee_id',
         'day_of_week', 'period_no', 'semester', 'combined_group_id', 'is_split', 'room_no',
-        'status', 'hod_approved_by', 'hod_approved_at',
+        'status', 'rejection_reason', 'hod_approved_by', 'hod_approved_at',
         'principal_approved_by', 'principal_approved_at',
     ];
 

@@ -70,6 +70,7 @@ Route::middleware('auth')->group(function () {
 
     Route::middleware('module:module_timetable_enabled,Timetable Management')->group(function () {
         Route::get('timetable', [TimetableController::class, 'index'])->name('timetable.index')->middleware('rbac:timetable');
+        Route::get('timetable/export-ics', [TimetableController::class, 'exportIcs'])->name('timetable.export-ics')->middleware('rbac:timetable');
         Route::get('timetable/suggest', [TimetableController::class, 'suggestSlots'])->name('timetable.suggest')->middleware('role:hod,principal,vice_principal,admin');
         Route::post('timetable/swap', [TimetableController::class, 'swapSlots'])->name('timetable.swap')->middleware('role:hod,principal,vice_principal,admin');
         Route::post('timetable', [TimetableController::class, 'store'])->name('timetable.store')->middleware('rbac:timetable');
@@ -95,20 +96,22 @@ Route::middleware('auth')->group(function () {
     Route::get('attendance/export', [App\Http\Controllers\AttendanceController::class, 'exportCsv'])->name('attendance.export')->middleware(['module:module_attendance_enabled,Biometric Attendance', 'rbac:attendance']);
 
     Route::get('notices', [App\Http\Controllers\NoticeController::class, 'index'])->name('notices.index')->middleware(['module:module_notices_enabled,Circulars & Notices', 'rbac:notices']);
-    Route::post('notices', [App\Http\Controllers\NoticeController::class, 'store'])->name('notices.store')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin']);
-    Route::put('notices/{notice}', [App\Http\Controllers\NoticeController::class, 'update'])->name('notices.update')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin']);
+    Route::post('notices', [App\Http\Controllers\NoticeController::class, 'store'])->name('notices.store')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin,hod']);
+    Route::put('notices/{notice}', [App\Http\Controllers\NoticeController::class, 'update'])->name('notices.update')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin,hod']);
     Route::post('notices/{notice}/read', [App\Http\Controllers\NoticeController::class, 'markRead'])->name('notices.read')->middleware(['module:module_notices_enabled,Circulars & Notices', 'rbac:notices']);
     Route::post('notices/{notice}/toggle-pin', [App\Http\Controllers\NoticeController::class, 'togglePin'])->name('notices.toggle-pin')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal']);
-    Route::get('notices/{notice}/readers', [App\Http\Controllers\NoticeController::class, 'readers'])->name('notices.readers')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin']);
+    Route::get('notices/{notice}/readers', [App\Http\Controllers\NoticeController::class, 'readers'])->name('notices.readers')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin,hod']);
     Route::get('notices/{notice}/attachment', [App\Http\Controllers\NoticeController::class, 'attachment'])->name('notices.attachment')->middleware(['module:module_notices_enabled,Circulars & Notices', 'rbac:notices']);
-    Route::delete('notices/{notice}', [App\Http\Controllers\NoticeController::class, 'destroy'])->name('notices.destroy')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin']);
+    Route::delete('notices/{notice}', [App\Http\Controllers\NoticeController::class, 'destroy'])->name('notices.destroy')->middleware(['module:module_notices_enabled,Circulars & Notices', 'role:admin,principal,vice_principal,office_admin,hod']);
 
     Route::get('exams', [App\Http\Controllers\ExamController::class, 'index'])->name('exams.index')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'rbac:exams']);
-    Route::post('exams', [App\Http\Controllers\ExamController::class, 'store'])->name('exams.store')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
-    Route::put('exams/{examSchedule}', [App\Http\Controllers\ExamController::class, 'update'])->name('exams.update')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
-    Route::delete('exams/{examSchedule}', [App\Http\Controllers\ExamController::class, 'destroy'])->name('exams.destroy')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
+    Route::post('exams', [App\Http\Controllers\ExamController::class, 'store'])->name('exams.store')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin,hod']);
+    Route::post('exams/bulk', [App\Http\Controllers\ExamController::class, 'storeBulk'])->name('exams.bulk')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin,hod']);
+    Route::put('exams/{examSchedule}', [App\Http\Controllers\ExamController::class, 'update'])->name('exams.update')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin,hod']);
+    Route::delete('exams/{examSchedule}', [App\Http\Controllers\ExamController::class, 'destroy'])->name('exams.destroy')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin,hod']);
     Route::post('exams/{examSchedule}/assign', [App\Http\Controllers\ExamController::class, 'assignInvigilator'])->name('exams.assign')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
     Route::post('exams/{examSchedule}/auto-assign', [App\Http\Controllers\ExamController::class, 'autoAssign'])->name('exams.auto-assign')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
+    Route::post('exams/auto-assign-all', [App\Http\Controllers\ExamController::class, 'autoAssignAll'])->name('exams.auto-assign-all')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
     Route::get('exams/sample-csv', [App\Http\Controllers\ExamController::class, 'sampleCsv'])->name('exams.sample-csv')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
     Route::post('exams/import', [App\Http\Controllers\ExamController::class, 'importCsv'])->name('exams.import')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
     Route::delete('exams/invigilations/{invigilation}', [App\Http\Controllers\ExamController::class, 'removeInvigilator'])->name('exams.invigilations.remove')->middleware(['module:module_exams_enabled,Exams & Invigilation', 'role:admin,principal,vice_principal,office_admin']);
@@ -179,6 +182,9 @@ Route::middleware('auth')->group(function () {
     });
 
     Route::get('directory', [App\Http\Controllers\DirectoryController::class, 'index'])->name('directory.index')->middleware(['module:module_directory_enabled,Staff Directory', 'rbac:directory']);
+    Route::get('approvals', [App\Http\Controllers\ApprovalInboxController::class, 'index'])->name('approvals.index')->middleware('role:hod,principal,vice_principal,admin');
+    Route::post('impersonate/leave', [App\Http\Controllers\ImpersonationController::class, 'leave'])->name('impersonate.leave')->middleware('role:any');
+    Route::post('impersonate/{employee}', [App\Http\Controllers\ImpersonationController::class, 'start'])->name('impersonate.start')->middleware('role:admin');
     Route::get('quick-search', [App\Http\Controllers\QuickSearchController::class, 'search'])->name('quick-search')->middleware(['role:any', 'throttle:60,1']);
 
     Route::get('helpdesk', [App\Http\Controllers\HelpdeskController::class, 'index'])->name('helpdesk.index')->middleware(['module:module_helpdesk_enabled,Helpdesk', 'rbac:helpdesk']);
@@ -225,6 +231,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/', [App\Http\Controllers\TimetableSimulatorController::class, 'index'])->name('simulator.index');
         Route::post('drafts', [App\Http\Controllers\TimetableSimulatorController::class, 'storeDraft'])->name('simulator.drafts.store');
         Route::put('slots/{slot}', [App\Http\Controllers\TimetableSimulatorController::class, 'reassignSlot'])->name('simulator.slots.update');
+        Route::post('drafts/{draft}/auto-generate', [App\Http\Controllers\TimetableSimulatorController::class, 'autoGenerate'])->name('simulator.drafts.auto-generate');
         Route::post('drafts/{draft}/publish', [App\Http\Controllers\TimetableSimulatorController::class, 'publish'])->name('simulator.drafts.publish');
         Route::delete('drafts/{draft}', [App\Http\Controllers\TimetableSimulatorController::class, 'destroy'])->name('simulator.drafts.destroy');
     });
@@ -254,6 +261,8 @@ Route::middleware('auth')->group(function () {
         Route::post('compensations/{compensation}/complete', [CompensationController::class, 'complete'])->name('compensations.complete');
         Route::post('compensations/{compensation}/approve', [CompensationController::class, 'approve'])->name('compensations.approve')->middleware('role:management');
         Route::post('compensations/{compensation}/cancel', [CompensationController::class, 'cancel'])->name('compensations.cancel');
+        Route::put('compensations/{compensation}', [CompensationController::class, 'update'])->name('compensations.update')->middleware('role:admin');
+        Route::delete('compensations/{compensation}', [CompensationController::class, 'destroy'])->name('compensations.destroy')->middleware('role:admin');
     });
 
     Route::middleware('module:module_workload_enabled,Faculty Workload')->group(function () {

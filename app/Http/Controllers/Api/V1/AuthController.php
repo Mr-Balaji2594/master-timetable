@@ -270,13 +270,26 @@ class AuthController extends Controller
 
     private function issueTokenResponse(Employee $employee, string $deviceName): JsonResponse
     {
-        $token = $employee->createToken($deviceName)->plainTextToken;
+        // Enforce a cap of 5 concurrent active tokens per employee (prune oldest).
+        $excessTokenIds = $employee->tokens()
+            ->orderByDesc('id')
+            ->skip(4)
+            ->take(50)
+            ->pluck('id');
+        if ($excessTokenIds->isNotEmpty()) {
+            $employee->tokens()->whereIn('id', $excessTokenIds)->delete();
+        }
+
+        $expiresMinutes = max(60, (int) config('sanctum.expiration', 43200));
+        $expiresAt = now()->addMinutes($expiresMinutes);
+        $token = $employee->createToken($deviceName, ['*'], $expiresAt)->plainTextToken;
 
         return response()->json([
             'success' => true,
             'requires_totp' => false,
             'token' => $token,
             'token_type' => 'Bearer',
+            'expires_at' => $expiresAt->toIso8601String(),
             'data' => $this->bootstrapPayload($employee),
         ]);
     }

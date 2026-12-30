@@ -1,4 +1,4 @@
-import { Head, router, useForm } from "@inertiajs/react";
+import { Head, router, useForm, usePage } from "@inertiajs/react";
 import { useState } from "react";
 import {
     Alert,
@@ -29,6 +29,7 @@ export default function Index({
     canManageAll = false,
     defaultSemester = "Odd",
 }) {
+    const { flash } = usePage().props;
     const [showNew, setShowNew] = useState(false);
     const [editSlot, setEditSlot] = useState(null);
     const [whatIfEmp, setWhatIfEmp] = useState(whatIfResult ? String(whatIfResult.employee_id) : "");
@@ -104,7 +105,8 @@ export default function Index({
     return (
         <AuthenticatedLayout>
             <Head title="What-If Timetable Simulator" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>
@@ -204,14 +206,32 @@ export default function Index({
                                             />
                                         </div>
                                         {selectedDraft.status === "draft" && (
-                                            <Button
-                                                size="sm"
-                                                variant="success"
-                                                disabled={clashes.length > 0}
-                                                onClick={publishDraft}
-                                            >
-                                                <i className="bi bi-cloud-upload me-1"></i>Publish Live
-                                            </Button>
+                                            <>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline-primary"
+                                                    onClick={() => {
+                                                        showConfirm(
+                                                            "Auto-Generate Schedule?",
+                                                            "Re-arrange this draft's slots using hard clash rules (faculty/class/room) and soft balance rules (daily load & consecutive periods).",
+                                                        ).then((r) => {
+                                                            if (r.isConfirmed) {
+                                                                router.post(`/timetable-simulator/drafts/${selectedDraft.id}/auto-generate`, {}, { preserveScroll: true });
+                                                            }
+                                                        });
+                                                    }}
+                                                >
+                                                    <i className="bi bi-magic me-1"></i>Auto-Generate
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="success"
+                                                    disabled={clashes.length > 0}
+                                                    onClick={publishDraft}
+                                                >
+                                                    <i className="bi bi-cloud-upload me-1"></i>Publish Live
+                                                </Button>
+                                            </>
                                         )}
                                     </div>
                                 </Card.Body>

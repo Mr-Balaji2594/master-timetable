@@ -83,8 +83,8 @@ export default function LeaveTab() {
 
   const leaveQuery = useQuery({
     queryKey: ['leaves', leaveScope, user?.id],
-    queryFn: async () => {
-      const res = await api.get<{ data: LeaveResponse }>(`/leaves?scope=${leaveScope}`);
+    queryFn: async ({ signal }) => {
+      const res = await api.get<{ data: LeaveResponse }>(`/leaves?scope=${leaveScope}`, { signal });
       return res.data.data;
     },
     enabled: Boolean(user?.id),

@@ -16,6 +16,8 @@ class BookingRequestRequest extends FormRequest
 
     public function rules(): array
     {
+        $minDate = setting('resource_booking_allow_today', false) ? 'today' : 'tomorrow';
+
         return [
             'resource_type' => 'required|string|in:auditorium,smart_room,handheld_projector',
             'resource_unit_ids' => 'required|array|min:1',
@@ -23,7 +25,8 @@ class BookingRequestRequest extends FormRequest
             'day' => 'required|string|in:1,2,3,4,5,6',
             'period' => 'required|string|in:1,2,3,4,5,6,7,8,9,10,11,12',
             'period_to' => 'nullable|string|in:1,2,3,4,5,6,7,8,9,10,11,12',
-            'date' => 'required|date|after_or_equal:tomorrow|date_format:Y-m-d',
+            'date' => "required|date|after_or_equal:{$minDate}|date_format:Y-m-d",
+            'end_date' => 'nullable|date|date_format:Y-m-d|after_or_equal:date',
             'start_time' => 'required|date_format:H:i',
             'end_time' => 'required|date_format:H:i|after:start_time',
             'purpose' => 'required|string|max:191',
@@ -41,9 +44,30 @@ class BookingRequestRequest extends FormRequest
             }
 
             $date = $this->input('date');
-            if (is_string($date) && $date !== '' && ! $v->errors()->has('date')) {
+            $endDate = $this->input('end_date');
+            $isRange = is_string($endDate) && $endDate !== '' && is_string($date) && $endDate > $date;
+
+            if (is_string($date) && $date !== '' && ! $v->errors()->has('date') && ! $v->errors()->has('end_date')) {
                 $workingMap = AcademicCalendar::workingDayMap();
-                if ($workingMap !== []) {
+
+                if ($isRange) {
+                    $start = \Illuminate\Support\Carbon::parse($date);
+                    $end = \Illuminate\Support\Carbon::parse($endDate);
+                    if ($start->diffInDays($end) > 30) {
+                        $v->errors()->add('end_date', 'Date range cannot exceed 31 days.');
+                        return;
+                    }
+                    $hasWorkingDay = false;
+                    foreach (\Illuminate\Support\Carbon::parse($date)->daysUntil($end) as $d) {
+                        if ($workingMap !== [] ? isset($workingMap[$d->toDateString()]) : ! $d->isSunday()) {
+                            $hasWorkingDay = true;
+                            break;
+                        }
+                    }
+                    if (! $hasWorkingDay) {
+                        $v->errors()->add('end_date', 'Selected date range contains no working days.');
+                    }
+                } elseif ($workingMap !== []) {
                     if (! isset($workingMap[$date])) {
                         $v->errors()->add('date', 'Selected date is not a working day in the Academic Calendar.');
                     } elseif ((string) $this->input('day') !== (string) $workingMap[$date]) {
@@ -67,7 +91,10 @@ class BookingRequestRequest extends FormRequest
             'period.in' => 'Invalid period.',
             'period_to.in' => 'Invalid end period.',
             'date.required' => 'Booking date is required.',
-            'date.after_or_equal' => 'Booking date must be tomorrow or later.',
+            'date.after_or_equal' => setting('resource_booking_allow_today', false)
+                ? 'Booking date must be today or later.'
+                : 'Booking date must be tomorrow or later.',
+            'end_date.after_or_equal' => 'End date must be on or after the start date.',
             'start_time.required' => 'Start time is required.',
             'end_time.required' => 'End time is required.',
             'end_time.after' => 'End time must be after start time.',

@@ -103,7 +103,7 @@ class TelegramNotifier
     private function throttled(Throwable $e): bool
     {
         try {
-            $fingerprint = md5($e::class.'|'.$e->getMessage().'|'.$e->getFile().':'.$e->getLine());
+            $fingerprint = hash('sha256', $e::class.'|'.$e->getMessage().'|'.$e->getFile().':'.$e->getLine());
 
             if (Cache::get("telegram-alert:dup:{$fingerprint}")) {
                 return true;

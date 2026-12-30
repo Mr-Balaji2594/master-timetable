@@ -120,6 +120,9 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         Route::get('rooms/free', [CampusToolsController::class, 'freeRooms'])
             ->middleware(['module:module_timetable_enabled,Timetable Management', 'rbac:timetable'])
             ->name('rooms.free');
+        Route::get('live-pulse', [CampusToolsController::class, 'livePulse'])
+            ->middleware(['module:module_live_pulse_enabled,Live Pulse Display', 'role:admin'])
+            ->name('live-pulse');
         Route::get('workload', [CampusToolsController::class, 'workload'])
             ->middleware(['module:module_timetable_enabled,Timetable Management', 'rbac:timetable'])
             ->name('workload');
@@ -130,7 +133,9 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
         // Phase 4 — Native Capabilities (Push Devices & QR Verification)
         Route::post('devices', [DeviceTokenController::class, 'store'])->name('devices.store');
         Route::delete('devices', [DeviceTokenController::class, 'destroy'])->name('devices.destroy');
-        Route::post('qr/verify', [QrController::class, 'verify'])->name('qr.verify');
+        Route::post('qr/verify', [QrController::class, 'verify'])
+            ->middleware('throttle:30,1')
+            ->name('qr.verify');
 
         // Phase 3 — Full Admin & Management Suite
         Route::prefix('admin')->name('admin.')->group(function () {
@@ -280,13 +285,13 @@ Route::prefix('v1')->name('api.v1.')->group(function () {
                 ->name('payroll');
 
             Route::get('audit-logs', [GovernanceController::class, 'auditLogs'])
-                ->middleware('role:admin')
+                ->middleware(['role:admin', 'throttle:30,1'])
                 ->name('audit-logs');
             Route::get('login-attempts', [GovernanceController::class, 'loginAttempts'])
-                ->middleware('role:admin')
+                ->middleware(['role:admin', 'throttle:30,1'])
                 ->name('login-attempts');
             Route::get('system-health', [GovernanceController::class, 'systemHealth'])
-                ->middleware('role:admin')
+                ->middleware(['role:admin', 'throttle:30,1'])
                 ->name('system-health');
         });
 

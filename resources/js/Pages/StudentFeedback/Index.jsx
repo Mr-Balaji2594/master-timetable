@@ -1,4 +1,4 @@
-import { Head, router, useForm } from "@inertiajs/react";
+import { Head, router, useForm, usePage } from "@inertiajs/react";
 import axios from "axios";
 import { useMemo, useState } from "react";
 import {
@@ -37,6 +37,7 @@ export default function Index({
     canFilterDept = false,
     defaultSemester = "Odd",
 }) {
+    const { flash } = usePage().props;
     const [showCreate, setShowCreate] = useState(false);
     const [editingCampaign, setEditingCampaign] = useState(null);
     const [qrTarget, setQrTarget] = useState(null);
@@ -292,7 +293,8 @@ export default function Index({
     return (
         <AuthenticatedLayout>
             <Head title="Anonymous Student Feedback & ATR" />
-            <FlashAlert />
+            <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
                 <div>

@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 
 class SystemHealthController extends Controller
@@ -51,6 +53,33 @@ class SystemHealthController extends Controller
         }
 
         $storageWritable = is_writable(storage_path('framework')) && is_writable(storage_path('logs'));
+        $privateRoot = storage_path('app/private');
+        $privateWritable = is_dir($privateRoot) && is_writable($privateRoot);
+
+        $missingAttachments = 0;
+        $checkedAttachments = 0;
+        try {
+            $disk = Storage::disk('local');
+            foreach (['notices', 'lesson_plans', 'leave_requests'] as $table) {
+                if (! Schema::hasTable($table) || ! Schema::hasColumn($table, 'attachment_path')) {
+                    continue;
+                }
+                $paths = DB::table($table)
+                    ->whereNotNull('attachment_path')
+                    ->where('attachment_path', '!=', '')
+                    ->limit(500)
+                    ->pluck('attachment_path');
+                foreach ($paths as $p) {
+                    $checkedAttachments++;
+                    if (! $disk->exists((string) $p)) {
+                        $missingAttachments++;
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('SystemHealth attachment audit failed: ' . $e->getMessage());
+        }
+
         $mailer = (string) $settings->get('mail_mailer', config('mail.default'));
         $mailHost = (string) $settings->get('mail_host', config('mail.mailers.smtp.host'));
         $smtpConfigured = $mailer === 'smtp' && $mailHost !== '';
@@ -66,6 +95,8 @@ class SystemHealthController extends Controller
             ['label' => 'Database Connection', 'ok' => $dbStatus['ok'], 'detail' => $dbStatus['detail']],
             ['label' => 'Cache Store', 'ok' => $cacheStatus['ok'], 'detail' => $cacheStatus['detail']],
             ['label' => 'Storage Writable', 'ok' => $storageWritable, 'detail' => $storageWritable ? 'Logs & framework writable' : 'Check storage/ permissions'],
+            ['label' => 'Private Attachments Disk', 'ok' => $privateWritable, 'detail' => $privateWritable ? 'storage/app/private writable' : 'Missing or not writable'],
+            ['label' => 'Attachment Integrity', 'ok' => $missingAttachments === 0, 'detail' => $missingAttachments === 0 ? "All {$checkedAttachments} checked file(s) present" : "{$missingAttachments} of {$checkedAttachments} file(s) missing on disk"],
             ['label' => 'SMTP Email', 'ok' => $smtpConfigured, 'detail' => $smtpConfigured ? "Configured ({$mailHost})" : "Mailer: {$mailer}"],
             ['label' => 'Telegram Alerts', 'ok' => $telegramConfigured, 'detail' => $telegramConfigured ? 'Enabled & configured' : 'Disabled or missing token/chat ID'],
             ['label' => 'Environment', 'ok' => ! config('app.debug') || app()->environment('local'), 'detail' => app()->environment() . (config('app.debug') ? ' (debug ON)' : ' (debug OFF)')],

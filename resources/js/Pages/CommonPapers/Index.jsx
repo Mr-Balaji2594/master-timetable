@@ -382,7 +382,7 @@ export default function Index({ commonSubjects, commonSubjectOptions, classes })
                 <Modal.Header closeButton><Modal.Title>{edit ? 'Edit' : 'Allocate'} Common Paper</Modal.Title></Modal.Header>
                 <Form onSubmit={submit}>
                     <Modal.Body>
-                        <FormErrors />
+                        <FormErrors errors={errors} />
                         <Select2Field
                             name="subject_id"
                             label="Subject"

@@ -190,21 +190,38 @@ class OperationsController extends Controller
             $assignedSubIds = \App\Models\EmployeeSubject::where('employee_id', $user->id)
                 ->forActiveSemester()
                 ->pluck('subject_id');
-            $subIds = $assignedSubIds->merge($myTimetable->pluck('subject_id')->filter())->map(fn ($id) => (int) $id)->unique();
-            $clsIds = $myTimetable->pluck('class_id')->filter()->map(fn ($id) => (int) $id)->unique();
+            $subIds = $assignedSubIds
+                ->merge($myTimetable->pluck('subject_id')->filter())
+                ->map(fn ($id) => (int) $id)
+                ->unique();
+            $clsIds = $myTimetable
+                ->pluck('class_id')
+                ->filter()
+                ->map(fn ($id) => (int) $id)
+                ->unique();
 
+            // Strictly show the staff member's own assigned + timetable subjects.
+            // Only fall back to their own department if they have no assigned subjects at all.
             $mySubjects = $subIds->isNotEmpty()
                 ? $allSubjects->whereIn('id', $subIds->all())->values()
                 : $allSubjects->where('department_id', $user->department_id)->values();
+
             $myClasses = $clsIds->isNotEmpty()
                 ? $allClasses->whereIn('id', $clsIds->all())->values()
                 : $allClasses->where('department_id', $user->department_id)->values();
 
-            if ($mySubjects->isEmpty()) {
-                $mySubjects = $allSubjects;
-            }
-            if ($myClasses->isEmpty()) {
-                $myClasses = $allClasses;
+            // If assigned subjects belong to another sem_mode label, fetch those exact assigned IDs
+            // directly instead of dumping every college subject.
+            if ($mySubjects->isEmpty() && $subIds->isNotEmpty()) {
+                $mySubjects = collect(\App\Services\ReferenceCache::subjects())
+                    ->whereIn('id', $subIds->all())
+                    ->map(fn ($s) => [
+                        'id' => (int) $s['id'],
+                        'name' => (string) ($s['name'] ?? ''),
+                        'code' => (string) ($s['code'] ?? ''),
+                        'department_id' => $s['department_id'] ?? null,
+                    ])
+                    ->values();
             }
         }
 
@@ -454,45 +471,130 @@ class OperationsController extends Controller
     {
         $user = $request->user();
         $query = BookingRequest::query()
-            ->with(['employee:id,name', 'department:id,name'])
+            ->with([
+                'employee:id,name',
+                'department:id,name',
+                'items.resourceUnit.resource:id,name,resource_type',
+            ])
             ->orderByDesc('created_at');
 
         if (! ($user->isAdmin() || $user->isOfficeAdmin() || $user->isPrincipal() || $user->isVicePrincipal())) {
             $query->where('employee_id', $user->id);
         }
 
-        $items = $query->limit(50)->get()->map(fn (BookingRequest $b) => [
+        $items = $query->limit(60)->get()->map(fn (BookingRequest $b) => [
             'id' => $b->id,
             'request_number' => $b->request_number,
             'purpose' => $b->purpose,
+            'description' => $b->description,
             'status' => $b->status,
+            'remarks' => $b->remarks,
+            'employee_id' => (int) $b->employee_id,
             'employee_name' => $b->employee?->name,
             'department_name' => $b->department?->name,
             'requested_at' => $b->requested_at?->toIso8601String(),
+            'is_owner' => (int) $b->employee_id === (int) $user->id,
+            'items' => $b->items->map(fn ($it) => [
+                'id' => (int) $it->id,
+                'resource_unit_id' => (int) $it->resource_unit_id,
+                'unit_number' => $it->resourceUnit?->unit_number,
+                'resource_name' => $it->resourceUnit?->resource?->name,
+                'resource_type' => $it->resourceUnit?->resource?->resource_type,
+                'booking_start' => $it->booking_start?->toIso8601String(),
+                'booking_end' => $it->booking_end?->toIso8601String(),
+                'status' => $it->status,
+            ])->values(),
         ])->values();
 
-        return response()->json(['success' => true, 'data' => $items]);
+        $resources = \App\Models\Resource::select(['id', 'name', 'resource_type', 'is_active'])
+            ->with(['units' => function ($q) {
+                $q->select('id', 'resource_id', 'unit_number', 'status')->orderBy('unit_number');
+            }])
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get();
+
+        $units = $resources->flatMap(function ($resource) {
+            return $resource->units->map(fn ($u) => [
+                'id' => (int) $u->id,
+                'unit_number' => (string) $u->unit_number,
+                'resource_name' => (string) $resource->name,
+                'resource_type' => (string) $resource->resource_type,
+                'status' => (string) ($u->status ?? 'available'),
+            ]);
+        })->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $items,
+            'meta' => [
+                'resource_units' => $units,
+                'academic_days' => \App\Models\AcademicCalendar::workingDayMap(),
+            ],
+        ]);
     }
 
     public function storeBooking(Request $request): JsonResponse
     {
         $user = $request->user();
         $data = $request->validate([
-            'purpose' => 'required|string|max:180',
-            'description' => 'nullable|string|max:1000',
+            'resource_type' => 'required|string|in:auditorium,smart_room,handheld_projector',
+            'resource_unit_ids' => 'required|array|min:1',
+            'resource_unit_ids.*' => 'distinct|integer|exists:resource_units,id',
+            'date' => 'required|date_format:Y-m-d|after_or_equal:tomorrow',
+            'day' => 'required|string|in:1,2,3,4,5,6',
+            'period' => 'required|string|in:1,2,3,4,5,6,7,8,9,10,11,12',
+            'period_to' => 'nullable|string|in:1,2,3,4,5,6,7,8,9,10,11,12',
+            'start_time' => 'required|date_format:H:i',
+            'end_time' => 'required|date_format:H:i|after:start_time',
+            'purpose' => 'required|string|max:191',
+            'description' => 'nullable|string|max:500',
         ]);
 
-        $booking = BookingRequest::create([
-            'request_number' => 'BR-' . strtoupper(substr(uniqid(), -6)),
-            'employee_id' => $user->id,
-            'department_id' => $user->department_id,
-            'purpose' => $data['purpose'],
-            'description' => $data['description'] ?? null,
-            'status' => 'pending_approval',
-            'requested_at' => now(),
-        ]);
+        if (! empty($data['period_to']) && (int) $data['period_to'] <= (int) $data['period']) {
+            return response()->json(['success' => false, 'message' => 'End period must be after start period.'], 422);
+        }
 
-        audit_log('booking_create_mobile', "Created booking #{$booking->id}");
+        $workingMap = \App\Models\AcademicCalendar::workingDayMap();
+        if ($workingMap !== []) {
+            if (! isset($workingMap[$data['date']])) {
+                return response()->json(['success' => false, 'message' => 'Selected date is not a working day in the Academic Calendar.'], 422);
+            }
+            if ((string) $data['day'] !== (string) $workingMap[$data['date']]) {
+                return response()->json(['success' => false, 'message' => 'Day order does not match the Academic Calendar for the selected date.'], 422);
+            }
+        }
+
+        $tz = (string) setting('timezone', config('app.timezone', 'Asia/Kolkata'));
+        $bookingStart = \Illuminate\Support\Carbon::createFromFormat('Y-m-d H:i', "{$data['date']} {$data['start_time']}", $tz);
+        $bookingEnd = \Illuminate\Support\Carbon::createFromFormat('Y-m-d H:i', "{$data['date']} {$data['end_time']}", $tz);
+
+        $booking = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $bookingStart, $bookingEnd) {
+            $req = BookingRequest::create([
+                'request_number' => 'BR-' . strtoupper(substr(uniqid(), -6)),
+                'employee_id' => $user->id,
+                'department_id' => $user->department_id,
+                'purpose' => $data['purpose'],
+                'description' => $data['description'] ?? null,
+                'status' => 'pending_approval',
+                'requested_at' => now(),
+                'expires_at' => $bookingEnd,
+            ]);
+
+            foreach ($data['resource_unit_ids'] as $unitId) {
+                \App\Models\BookingRequestItem::create([
+                    'booking_request_id' => $req->id,
+                    'resource_unit_id' => (int) $unitId,
+                    'booking_start' => $bookingStart,
+                    'booking_end' => $bookingEnd,
+                    'status' => 'pending',
+                ]);
+            }
+
+            return $req;
+        });
+
+        audit_log('booking_create_mobile', "Created booking #{$booking->id} ({$data['resource_type']})");
 
         return response()->json([
             'success' => true,

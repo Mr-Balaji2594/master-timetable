@@ -495,6 +495,21 @@ class TimetableController extends Controller
         ]);
 
         audit_log('timetable_hod_approve', "HOD forwarded timetable slot #{$slot->id} to principal");
+        \App\Services\NotificationService::notify(
+            (int) $slot->employee_id,
+            'Timetable Slot Forwarded',
+            "Your timetable slot (Day {$slot->day_of_week}, Period {$slot->period_no}) was forwarded to the Principal by HOD.",
+            'info',
+            '/timetable'
+        );
+        $principalIds = Employee::whereIn('role', ['principal', 'admin'])->where('is_active', true)->pluck('id');
+        \App\Services\NotificationService::notifyMany(
+            $principalIds,
+            'Timetable Slot Pending Approval',
+            "A timetable slot (Day {$slot->day_of_week}, Period {$slot->period_no}) was forwarded by HOD and needs your approval.",
+            'warning',
+            '/timetable'
+        );
 
         return redirect()->back()->with('success', 'Timetable slot forwarded to Principal');
     }
@@ -520,6 +535,13 @@ class TimetableController extends Controller
         ]);
 
         audit_log('timetable_principal_approve', "Principal approved timetable slot #{$slot->id}");
+        \App\Services\NotificationService::notify(
+            (int) $slot->employee_id,
+            'Timetable Slot Approved',
+            "Your timetable slot (Day {$slot->day_of_week}, Period {$slot->period_no}) has been approved by the Principal.",
+            'success',
+            '/timetable'
+        );
 
         return redirect()->back()->with('success', 'Timetable slot approved by Principal');
     }
@@ -528,7 +550,7 @@ class TimetableController extends Controller
     {
         $user = Auth::user();
 
-        if ($user->isHOD()) {
+        if ($user->actsAsHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
             if ($slot->employee_id === $user->id) {
                 return redirect()->back()->with('error', 'You cannot reject your own timetable slot');
             }
@@ -547,9 +569,22 @@ class TimetableController extends Controller
             return redirect()->back()->with('error', 'Slot cannot be rejected at this stage');
         }
 
-        $this->updateGroupStatus($slot, 'rejected');
+        $reason = trim((string) request()->input('rejection_reason', ''));
+        $reason = $reason !== '' ? mb_substr($reason, 0, 500) : null;
+        $extra = [];
+        if ($reason !== null && \Illuminate\Support\Facades\Schema::hasColumn('timetable', 'rejection_reason')) {
+            $extra['rejection_reason'] = $reason;
+        }
+        $this->updateGroupStatus($slot, 'rejected', $extra);
 
-        audit_log('timetable_reject', "Rejected timetable slot #{$slot->id}");
+        audit_log('timetable_reject', "Rejected timetable slot #{$slot->id}" . ($reason ? " (reason: {$reason})" : ''));
+        \App\Services\NotificationService::notify(
+            (int) $slot->employee_id,
+            'Timetable Slot Rejected',
+            "Your timetable slot (Day {$slot->day_of_week}, Period {$slot->period_no}) was rejected." . ($reason ? " Reason: {$reason}" : ''),
+            'danger',
+            '/timetable'
+        );
 
         return redirect()->back()->with('success', 'Timetable slot rejected');
     }
@@ -1000,7 +1035,7 @@ class TimetableController extends Controller
         $a = TimetableSlot::findOrFail((int) $data['slot_a_id']);
         $b = TimetableSlot::findOrFail((int) $data['slot_b_id']);
 
-        if ($user->isHOD()) {
+        if ($user->actsAsHOD() && !$user->isPrincipal() && !$user->isAdmin()) {
             $this->ensureEmployeeInScope($user, (int) $a->employee_id);
             $this->ensureEmployeeInScope($user, (int) $b->employee_id);
         }
@@ -1049,5 +1084,104 @@ class TimetableController extends Controller
         audit_log('timetable_swap', "Swapped timetable slot #{$a->id} (D{$aDay}P{$aPer}) with #{$b->id} (D{$bDay}P{$bPer})");
 
         return redirect()->back()->with('success', 'Timetable slots swapped successfully.');
+    }
+
+    public function exportIcs()
+    {
+        $user = Auth::user();
+        $targetEmpId = (int) (request('employee_id') ?: $user->id);
+
+        if ($targetEmpId !== (int) $user->id) {
+            if ($user->isStaff()) {
+                abort(403, 'You can only export your own timetable.');
+            }
+            if ($user->actsAsHOD() && ! $user->isAdmin() && ! $user->isPrincipal() && ! $user->isVicePrincipal()) {
+                $targetDept = Employee::where('id', $targetEmpId)->value('department_id');
+                if (! $user->managesDepartment($targetDept !== null ? (int) $targetDept : null)) {
+                    abort(403, 'You can only export timetables from your department.');
+                }
+            }
+        }
+
+        $employee = Employee::find($targetEmpId);
+        if (! $employee) {
+            abort(404, 'Employee not found.');
+        }
+
+        $slots = TimetableSlot::query()
+            ->with(['class:id,name', 'subject:id,name,code'])
+            ->where('employee_id', $targetEmpId)
+            ->whereIn('status', ['pending_hod', 'pending_principal', 'approved'])
+            ->forActiveSemester()
+            ->orderBy('day_of_week')
+            ->orderBy('period_no')
+            ->get();
+
+        $rawTimings = (string) setting('period_timings', '09:00-10:00, 10:00-11:00, 11:00-12:00, 12:00-13:00, 13:00-14:00, 14:00-15:00');
+        $timingParts = array_values(array_filter(array_map('trim', explode(',', $rawTimings))));
+        $dayCodes = [1 => 'MO', 2 => 'TU', 3 => 'WE', 4 => 'TH', 5 => 'FR', 6 => 'SA'];
+        $baseMonday = now()->startOfWeek(\Illuminate\Support\Carbon::MONDAY);
+        $stamp = now()->utc()->format('Ymd\THis\Z');
+        $escape = static fn (string $v): string => str_replace(["\\", ";", ",", "\r\n", "\n", "\r"], ["\\\\", "\\;", "\\,", "\\n", "\\n", "\\n"], $v);
+
+        $lines = [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'PRODID:-//Master Timetable//Timetable Export//EN',
+            'CALSCALE:GREGORIAN',
+            'METHOD:PUBLISH',
+            'X-WR-CALNAME:' . $escape($employee->name . ' Timetable'),
+        ];
+
+        foreach ($slots as $slot) {
+            $dow = (int) $slot->day_of_week;
+            $period = (int) $slot->period_no;
+            if (! isset($dayCodes[$dow])) {
+                continue;
+            }
+            $pair = $timingParts[$period - 1] ?? null;
+            if ($pair && preg_match('/^(\d{2}):(\d{2})\s*-\s*(\d{2}):(\d{2})$/', $pair, $m)) {
+                $startH = (int) $m[1];
+                $startM = (int) $m[2];
+                $endH = (int) $m[3];
+                $endM = (int) $m[4];
+            } else {
+                $startH = 8 + $period;
+                $startM = 0;
+                $endH = $startH + 1;
+                $endM = 0;
+            }
+
+            $eventDate = $baseMonday->copy()->addDays($dow - 1);
+            $dtStart = $eventDate->copy()->setTime($startH, $startM)->format('Ymd\THis');
+            $dtEnd = $eventDate->copy()->setTime($endH, $endM)->format('Ymd\THis');
+            $subjectLabel = $slot->subject ? ($slot->subject->name . ($slot->subject->code ? " ({$slot->subject->code})" : '')) : 'Class';
+            $classLabel = $slot->class?->name ?? '';
+            $summary = $classLabel ? "{$subjectLabel} - {$classLabel}" : $subjectLabel;
+
+            $lines[] = 'BEGIN:VEVENT';
+            $lines[] = 'UID:timetable-slot-' . $slot->id . '@master-timetable';
+            $lines[] = 'DTSTAMP:' . $stamp;
+            $lines[] = 'DTSTART:' . $dtStart;
+            $lines[] = 'DTEND:' . $dtEnd;
+            $lines[] = 'RRULE:FREQ=WEEKLY;BYDAY=' . $dayCodes[$dow];
+            $lines[] = 'SUMMARY:' . $escape($summary);
+            if ($classLabel) {
+                $lines[] = 'LOCATION:' . $escape($classLabel);
+            }
+            $lines[] = 'DESCRIPTION:' . $escape("Period {$period} ({$employee->name})");
+            $lines[] = 'END:VEVENT';
+        }
+
+        $lines[] = 'END:VCALENDAR';
+        $ics = implode("\r\n", $lines) . "\r\n";
+        $filename = preg_replace('/[^A-Za-z0-9_-]+/', '_', $employee->name) . '_timetable.ics';
+
+        return response($ics, 200, [
+            'Content-Type' => 'text/calendar; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'no-store, private',
+        ]);
     }
 }

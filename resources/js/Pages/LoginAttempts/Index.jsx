@@ -110,6 +110,7 @@ export default function Index({ attempts = [] }) {
         <AuthenticatedLayout>
             <Head title="Login Attempts - Master Timetable" />
             <FlashAlert message={flash?.success} />
+            <FlashAlert message={flash?.error} variant="danger" />
 
             <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
                 <div>

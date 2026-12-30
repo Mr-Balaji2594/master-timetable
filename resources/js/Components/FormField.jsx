@@ -28,6 +28,7 @@ export default function FormField({ name, label, control, errors, type = 'text',
           return (
             <Form.Control 
               {...field} 
+              value={field.value ?? ''}
               onChange={handleChange} 
               type={type} 
               isInvalid={!!error} 
